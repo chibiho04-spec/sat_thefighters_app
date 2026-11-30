@@ -16813,8 +16813,10 @@ ${tableHTML}
       const unit  = escapeHtml(unitEl?.value  || unitEl?.textContent?.trim()  || '');
       const qty   = escapeHtml(qtyEl?.value   || qtyEl?.textContent?.trim()   || '');
       const rawPrice = priceEl?.value || priceTextEl?.textContent?.replace(/[¥,]/g, '') || '';
-      const price = rawPrice ? Number(rawPrice).toLocaleString() : '';
-      const amt   = amtEl?.textContent?.trim()  || '';
+      // 【2026-11-30】単価が 0 か空の行（「一式」の内訳を書いた行など）は、単価・金額とも空欄にする（「¥0」を出さない）
+      const priceNum = Number(String(rawPrice).replace(/[^\d.\-]/g, '')) || 0;
+      const price = priceNum ? priceNum.toLocaleString() : '';
+      const amt   = priceNum ? (amtEl?.textContent?.trim() || '') : '';
       const taxable = taxEl ? (taxEl.value === '1')
                             : !/^(非課税|不課税)$/.test(tr.querySelector('.inv-td-tax span')?.textContent?.trim() || '');
       const note  = escapeHtml(tr.dataset.note || '');
