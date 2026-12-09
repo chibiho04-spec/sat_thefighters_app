@@ -11081,7 +11081,7 @@
       _invCopyFresh = true;
       try { _markDirty('inv-detail-screen'); } catch (e) {}
       _updateInvCopyBanner(newNum);
-      try { if (typeof showToast === 'function') showToast('🧾 見積書 ' + estNum + ' から請求書を作ります（保存で確定）'); } catch (e) {}
+      try { if (typeof showToast === 'function') showToast('🧾 見積書 ' + _docDisplayNum(estNum) + ' から請求書を作ります（保存で確定）'); } catch (e) {}
     });
   }
 
@@ -19223,9 +19223,22 @@ ${tableHTML}
     const content = _collectInvEditorContent(); // 今の画面の内容（未保存の編集も含む）
     const pst = loadInvStatus(parent) || {};
     const hasInv = Array.isArray(pst.lines) && pst.lines.length > 0;
-    const msg = hasInv
-      ? '案件 ' + parent + ' の請求書は既に作られています。\nそちらを開きますか？（見積書 ' + _docDisplayNum(estNum) + ' はそのまま残ります）'
-      : 'この見積書の内容で、案件 ' + parent + ' の請求書を作ります。\n（見積書 ' + _docDisplayNum(estNum) + ' はそのまま残ります。請求書は「編集内容を保存」で確定します）';
+    if (hasInv) {
+      // 【2026-12-09 本人要望】既に請求書があるときは3択：今の請求書を開く／見積書から新しい請求書を作る／やめる
+      // 新しい請求書は「案件の無い見積書 →請求書」と同じ流れ（次の空き受注番号・未保存・T/E/P を選べる）。
+      // 見積書は parentNum を持っているので付け替えない（saveInvDoc の _estLink は parentNum が空のときだけ結ぶ）。
+      showConfirm('案件 ' + parent + ' の請求書は既に作られています。\nどうしますか？\n（見積書 ' + _docDisplayNum(estNum) + ' はそのまま残ります）', () => {
+        try { _markClean('inv-detail-screen'); } catch (e) {}
+        _openBlankInvFromWS(parent, 'invoice');
+      }, {
+        okText: '📂 今の請求書を開く', okBg: '#2980b9', okBorder: '#1a5276',
+        middleText: '🧾 見積書から新しい請求書を作る',
+        onMiddle: () => _openNewInvoiceFromEstimate(estNum),
+        cancelText: 'キャンセル'
+      });
+      return;
+    }
+    const msg = 'この見積書の内容で、案件 ' + parent + ' の請求書を作ります。\n（見積書 ' + _docDisplayNum(estNum) + ' はそのまま残ります。請求書は「編集内容を保存」で確定します）';
     if (!confirm(msg)) return;
     try { _markClean('inv-detail-screen'); } catch (e) {}
     _openBlankInvFromWS(parent, 'invoice');
