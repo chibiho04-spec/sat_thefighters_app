@@ -19032,16 +19032,35 @@ ${tableHTML}
     { key:'crew_edit',     dataKey:'crewEdit',     label:'編集' },
   ];
 
-  // ワークシートの内容から見積書の明細を組み立てる（項目名＋数量のみ・単価は0＝空欄）
+  // ワークシートの内容から見積書の明細を組み立てる。
   // 同じ役割のクルーはまとめて数量にする（カメラアシスタント2人 → 1行 ×2）。
+  // 【2026-12-09 本人要望】料金設定があるものは単価も入れる：
+  //   機材＝機材リストの単価（0 なら商品コードが同じ商品リストの単価）／クルー＝商品リストに同じ名前で登録された単価。
+  //   料金設定が無いもの（追加スタッフの自由記入など）は単価 0＝印刷では空欄。
+  function _estPriceBook() {
+    const byName = {}, byCode = {};
+    try {
+      ((typeof _loadProductRows === 'function' ? _loadProductRows() : []) || []).forEach(r => {
+        const name  = String(r['商品名'] || '').trim();
+        const code  = String(r['商品コード'] || '').trim();
+        const price = Number(String(r['単価'] || '').replace(/[^\d.-]/g, '')) || 0;
+        const unit  = String(r['単位'] || '').trim();
+        if (!price) return;
+        if (name && !byName[name]) byName[name] = { price, unit };
+        if (code && !byCode[code]) byCode[code] = { price, unit };
+      });
+    } catch (e) {}
+    return { byName, byCode };
+  }
   function _buildEstimateLinesFromWS(num) {
     const saved = (typeof loadWS === 'function' ? loadWS(num) : null) || {};
     const data  = (typeof wsData === 'object' && wsData && wsData[num]) || {};
+    const book  = _estPriceBook();
     const lines = [];
-    const push = (name, qty, code) => {
+    const push = (name, qty, code, price, unit) => {
       name = String(name || '').trim();
       if (!name) return;
-      lines.push({ code: String(code || ''), name: name, qty: Number(qty) || 1, unit: '', price: 0,
+      lines.push({ code: String(code || ''), name: name, qty: Number(qty) || 1, unit: String(unit || ''), price: Number(price) || 0,
                    taxable: true, outsource: false, red: false, note: '', spacer: false });
     };
     // クルー（役割ごとに人数を集計。ワークシート画面と同じ並び順を保つ）
@@ -19051,7 +19070,7 @@ ${tableHTML}
       if (count[d.label] === undefined) { count[d.label] = 0; order.push(d.label); }
       count[d.label]++;
     });
-    order.forEach(label => push(label, count[label]));
+    order.forEach(label => { const p = book.byName[label] || {}; push(label, count[label], '', p.price, p.unit); });
     // 追加クルー（自由記入）は改行を「／」でつないで1行にする
     const extra = String(saved['crew_extra'] || data.crewExtra || '').trim();
     if (extra) push(extra.split(/\r?\n/).map(s => s.trim()).filter(Boolean).join('／'), 1);
@@ -19065,7 +19084,9 @@ ${tableHTML}
         master.filter(e => e.cat === cat && equip[e.id] && equip[e.id].checked).forEach(e => {
           const sv = equip[e.id];
           const memo = String(sv.memo || '').trim();
-          push(e.name + (memo ? '（' + memo + '）' : ''), sv.qty || e.qty || 1, e.code);
+          const own = Number(e.price) || 0;
+          const pb  = book.byCode[String(e.code || '').trim()] || book.byName[String(e.name || '').trim()] || {};
+          push(e.name + (memo ? '（' + memo + '）' : ''), sv.qty || e.qty || 1, e.code, own || pb.price, own ? '' : pb.unit);
         });
       });
     } catch (e) { console.warn('見積書：機材の取り込みに失敗', e); }
