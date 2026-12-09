@@ -14285,7 +14285,10 @@ ${_body}
       // 数週間先の予定＝日程を先に入れた案件は今年のまま）
       const now = new Date(); let y = now.getFullYear();
       const d = new Date(y, parseInt(m[1], 10) - 1, parseInt(m[2], 10));
-      if ((d - now) / 86400000 > 90) y -= 1;
+      const diff = (d - now) / 86400000;
+      if (diff > 90) y -= 1;
+      // 年末に年明けの予定を書いたとき（12月に「1/8」）は来年（2026-12-09 修正：今年の1月＝11か月前と読んでいた）
+      else if (diff < -275) y += 1;
       return y + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0');
     }
     return '';

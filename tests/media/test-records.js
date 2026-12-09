@@ -12,6 +12,14 @@ ok(_mediaDateKey('2026/08/17') === '2026-08-17' && _mediaDateKey('2026-8-7') ===
   ok(_mediaDateKey(md(past)) === key(past, past.getFullYear() === y ? y : y - 1), '年なしの過去の月日は今年（年始なら前年）');
   ok(_mediaDateKey(md(soon)) === key(soon, soon.getFullYear()), '年なしで30日先はそのままの年（予定を先に入れた案件）');
   ok(_mediaDateKey(md(far)) === key(far, far.getFullYear() - 1), '年なしで200日先は前年とみなす'); }
+// 日付を固定して、年末年始の読み方を確かめる（2026-12-09 追加：12月に「1/8」を前年の1月と読んでいた）
+{ const RealDate = Date;
+  const at = (iso, f) => { global.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(iso); } static now() { return new RealDate(iso).getTime(); } }; try { return f(); } finally { global.Date = RealDate; } };
+  ok(at('2026-12-09T09:00:00', () => _mediaDateKey('1/8')) === '2027-01-08', '12月に書いた「1/8」は来年');
+  ok(at('2026-12-09T09:00:00', () => _mediaDateKey('11/30')) === '2026-11-30', '12月に書いた「11/30」は今年');
+  ok(at('2026-12-09T09:00:00', () => _mediaDateKey('3/15')) === '2026-03-15', '12月に書いた「3/15」（9か月前）は今年');
+  ok(at('2027-01-05T09:00:00', () => _mediaDateKey('12/28')) === '2026-12-28', '1月に書いた「12/28」は前年');
+  ok(at('2026-06-01T09:00:00', () => _mediaDateKey('6/20')) === '2026-06-20', '普段の時期の数週間先は今年'); }
 ok(_mediaDateKey('2026年8月17日') === '2026-08-17' && _mediaDateKey('8月17日').endsWith('-08-17'), '年月日の書き方も読める');
 ok(_mediaDateKey('') === '' && _mediaDateKey('未定') === '', '読めなければ空');
 console.log('\n=== 分割・BU判定 ===');
