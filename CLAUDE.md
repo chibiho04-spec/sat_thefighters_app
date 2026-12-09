@@ -177,6 +177,12 @@ const USER_STAFF = {
 - 案件の無い**昔の** EST-（例 EST-26002）は番号そのまま表示。そこで「請求書」を押すと新しい受注番号の請求書を作る（`_openNewInvoiceFromEstimate`）。
 - テスト：`tests/invoice/test-est-display.js`（記号・見せる番号・採番）、`tests/invoice/test-est-unify.js`。
 
+### 🗑 書類の削除は「今開いている1枚だけ」（2026-12-09）
+請求書編集画面の下の削除ボタン（`deleteInvDoc`・ボタン名は書類の種類に合わせて「この請求書／見積書／納品書を削除」。旧表記「この案件を会計室から削除」は案件ごと消えると誤解されたので廃止）。消すのは `inv_<番号>` の1件だけで、ワークシート・案件・同じ案件の他の書類は残る。ゴミ箱（`trash_`）に入り「管理室 → 削除した書類」から戻せる。
+- 未保存の書類は削除扱いにせず閉じるだけ（`deleted_inv` に載せると、その番号で保存し直したとき一覧に出なくなるため）。
+- 同じ番号で保存・発行し直したら `_unmarkInvDeleted` で `deleted_inv` から外す。EST-/DLV- の採番（`generateNewInvNum`）は `trash_`・`deleted_inv` の番号も数えて使い回さない。
+- ゴミ箱から戻すとき、同じ番号で作り直した書類があれば上書きしてよいか聞く（`restoreCaseFromTrash`）。テスト：`tests/invoice/test-delete-doc.js`
+
 ### 📄 見積書・請求書のコピー（2026-11-12）
 請求書編集画面の上部「📄 コピーして新規」（`copyInvDocAsNew` → `_copyInvDocExec`）。中身は純関数 `_buildInvDocCopy`（テスト `tests/invoice/test-copy-doc.js`）。
 - **見積書**：同じ案件の別パターン用。新しい `EST-` 番号で**すぐ保存**し、元の案件 `parentNum` を引き継ぐ（T/E/P 番号の見積書なら、その番号を parentNum にする）。作業日は残し、見積日は今日。
@@ -315,4 +321,4 @@ const USER_STAFF = {
 
 ---
 
-最終更新：2026-11-18
+最終更新：2026-12-09

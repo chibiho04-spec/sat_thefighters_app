@@ -5312,10 +5312,11 @@
         <button id="inv-cancel-btn" class="inv-cancel-issue-btn" onclick="cancelFromScreen()" style="margin-bottom:8px;">
           ↩ 発行を取り消す
         </button>
-        <button onclick="deleteInvDoc()"
+        <button id="invd-delete-btn" onclick="deleteInvDoc()"
           style="width:100%;font-family:'DotGothic16',monospace;font-size:13px;background:white;color:#c0392b;border:2px solid #c0392b;border-radius:3px;padding:9px 0;cursor:pointer;letter-spacing:1px;">
-          🗑 この案件を会計室から削除
+          🗑 この請求書を削除
         </button>
+        <div id="invd-delete-note" style="font-size:10px;color:#a04030;text-align:center;margin-top:5px;line-height:1.5;">消えるのは今開いているこの書類1枚だけです（ワークシートや他の書類は残ります）</div>
       </div>
 
     </div><!-- /invd-scroll -->
@@ -9695,11 +9696,14 @@
     const head   = prefix + year;
     let maxSeq = 0;
     try {
+      // 削除した書類（trash_・deleted_inv）の番号も数える＝使い回すと新しい書類が「削除済み」扱いで一覧に出なくなる
+      const seqOf = n => { n = String(n); return n.indexOf(head) === 0 ? parseInt(n.slice(head.length), 10) : NaN; };
+      const bump = n => { const q = seqOf(n); if (!isNaN(q) && q > maxSeq) maxSeq = q; };
       Object.keys(localStorage).forEach(k => {
-        if (k.indexOf('inv_' + head) !== 0) return;
-        const seq = parseInt(k.slice(('inv_' + head).length), 10);
-        if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
+        if (k.indexOf('inv_') === 0) bump(k.slice(4));
+        else if (k.indexOf('trash_') === 0) bump(k.slice(6));
       });
+      JSON.parse(localStorage.getItem('deleted_inv') || '[]').forEach(bump);
     } catch (e) {}
     const skey = 'next_seq_' + head;
     let cachedNext = 0;
@@ -10330,6 +10334,10 @@
   function restoreCaseFromTrash(num) {
     num = String(num);
     const a = _readTrash(num);
+    if (a && a.inv && localStorage.getItem('inv_' + num)) {
+      let dl = []; try { dl = JSON.parse(localStorage.getItem('deleted_inv') || '[]'); } catch (e) {}
+      if (dl.indexOf(num) < 0 && !confirm(num + ' は削除したあとに同じ番号で作り直されています。\n今の書類を、ゴミ箱の古い内容で置き換えますか？')) return;
+    }
     if (a) {
       try { if (a.ws)  localStorage.setItem('ws_'  + num, a.ws);  } catch (e) {}
       try { if (a.inv) localStorage.setItem('inv_' + num, a.inv); } catch (e) {}
@@ -11376,6 +11384,7 @@
     const _estLink = (_invIsNew && _invFromEstimate) ? _invFromEstimate : ''; // 案件の無い見積書から作った請求書
     if (_estLink) { status.fromEstimate = _estLink; status.estimated = true; }
     status.savedAt  = new Date().toLocaleString('ja-JP');
+    _unmarkInvDeleted(num); // 一度削除した番号で作り直したとき、一覧から消えたままにならないように
     saveInvStatus(num, status, { claimNew: _invIsNew && !_caselessEstParent }); // ← 打刻＋自動送信は内部で実施。新規時だけ番号の先取り主張を付ける（見積書は EST- キーなので付けない）
     _invEstNew = false;
     if (_estParent) { _invEstParent = ''; _markCaseEstimated(_estParent); }
@@ -11482,6 +11491,9 @@
       issueBtn.style.display  = show ? 'block' : 'none';
       if (issueNote) issueNote.style.display = show ? 'block' : 'none';
     }
+    // 削除ボタンは「今開いている書類1枚」を消す。種類の名前を合わせる（2026-12-09・旧表記「この案件を会計室から削除」は案件ごと消えると誤解されたため）
+    const delBtn = document.getElementById('invd-delete-btn');
+    if (delBtn) delBtn.textContent = '🗑 この' + _docKindName(_docMode) + 'を削除';
     try { _updateInvEstimateHint(); } catch (e) {} // 見積書がある空の請求書なら案内を出す
     try { _updateInvCopyBanner(); } catch (e) {}  // コピーの目印の帯（書類の種類の言葉を合わせる）
   }
@@ -12057,6 +12069,7 @@
     const prev = loadInvStatus(num) || {};
     const discount = parseFloat(document.getElementById('inv-discount')?.value || 0) || 0;
     // 外注費リストは書き換えない（UI撤去済み・既存値を保持・2026-07-11）
+    _unmarkInvDeleted(num);
     saveInvStatus(num, Object.assign({}, prev, { billed: true, invDate, title, lines, discount,
       memo: (document.getElementById('inv-screen-memo')?.value || '').trim(),
       issuedAt: new Date().toLocaleString('ja-JP') }));
@@ -12290,14 +12303,36 @@
     );
   }
 
+  function _unmarkInvDeleted(num) {
+    try {
+      const d = JSON.parse(localStorage.getItem('deleted_inv') || '[]');
+      if (d.indexOf(String(num)) >= 0) localStorage.setItem('deleted_inv', JSON.stringify(d.filter(n => String(n) !== String(num))));
+    } catch (e) {}
+  }
+  function _docKindName(mode) {
+    return mode === 'estimate' ? '見積書' : mode === 'delivery' ? '納品書' : '請求書';
+  }
+  // 今開いている書類（inv_ のレコード1件）だけを消す。ワークシート（ws_）・案件・同じ案件の他の書類には触らない。
   function deleteInvDoc() {
     const num = (document.getElementById('inv-detail-num')?.textContent || '').trim();
     if (!num || num === '新規') return;
-    const master = (typeof invData !== 'undefined' && invData[num]) ? invData[num] : {};
     const status = loadInvStatus(num) || {};
+    const kind = _docKindName(/^EST-/.test(num) ? 'estimate' : /^DLV-/.test(num) ? 'delivery' : (status.docMode || _docMode));
+    // まだ保存していない書類：消すものが無い（ここで削除扱いにすると、その番号で保存し直したとき一覧に出なくなる）
+    if (!localStorage.getItem('inv_' + num)) {
+      showConfirm(`この${kind}はまだ保存していません。\n閉じると入力した内容は消えます（他の書類は何も消えません）。`, () => closeInv(),
+        { okText: '保存しないで閉じる', okBg: '#e67e22', okBorder: '#8b4500' });
+      return;
+    }
+    const master = (typeof invData !== 'undefined' && invData[num]) ? invData[num] : {};
     const clientName = status.company || status.client || master.client || '';
     const titleName  = status.title   || master.title  || '';
-    const msg = `受注No: ${num}${clientName ? '\n取引先: ' + clientName : ''}${titleName ? '\n件名: ' + titleName : ''}\n\nこの請求書を会計室から削除します。\n売上表からも外れます。\n\n中身はゴミ箱に保管されるので、\n「管理室 → 削除した書類」から元に戻せます。`;
+    const shown = _docDisplayNum(num, status);
+    const hasWS = !!localStorage.getItem('ws_' + String(status.parentNum || num));
+    const msg = `${kind}: ${shown}${clientName ? '\n取引先: ' + clientName : ''}${titleName ? '\n件名: ' + titleName : ''}\n\nこの${kind}1枚だけを削除します。` +
+      (kind === '請求書' ? '\n売上表では「請求書の無い案件」に戻ります。' : '') +
+      (hasWS ? '\nワークシートは消えません。' : '') +
+      `\n同じ案件の他の書類（見積書・請求書）も残ります。\n\n中身はゴミ箱に保管されるので、\n「管理室 → 削除した書類」から元に戻せます。`;
     showConfirm(msg, () => {
       try {
         // 中身をゴミ箱へ退避してから消す（ワークシート側の削除と同じ扱い・2026-07-31）
@@ -12315,7 +12350,7 @@
       // シートにも削除を伝える（他端末で復活しないように）。fire-and-forget。
       try { if (_gasUrlOne()) pushKind('invoice', [{'受注No': num, _deleted: true, _updatedAt: new Date().toISOString()}]).catch(e => console.warn('invoice delete push', e)); } catch(e) { console.warn(e); }
       closeInv();
-      showToast(`🗑 ${num} を会計室から削除しました`);
+      showToast(`🗑 ${kind} ${shown} を削除しました（ゴミ箱から戻せます）`);
     }, { okText: '🗑 削除する', okBg: '#c0392b', okBorder: '#7b241c' });
   }
 
