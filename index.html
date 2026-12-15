@@ -7139,6 +7139,17 @@
       ◀ 閉じる
     </button>
     <div style="flex:1;font-size:12px;color:#aaa;white-space:nowrap;" id="print-preview-label">印刷プレビュー</div>
+    <!-- 余白（請求書・見積書・納品書だけ。ワークシートのプレビューでは _syncPrintFitBar が隠す） -->
+    <div id="print-fit-bar" style="display:none;flex-wrap:wrap;max-width:100%;align-items:center;gap:6px;font-size:12px;color:white;">
+      <label for="print-fit-select" style="white-space:nowrap;">余白</label>
+      <select id="print-fit-select" onchange="setPrintFit(this.value)" style="font-family:'DotGothic16',monospace;font-size:16px;padding:4px 6px;border-radius:3px;">
+        <option value="auto">自動</option>
+        <option value="std">標準</option>
+        <option value="small">小さめ</option>
+        <option value="min">最小</option>
+      </select>
+      <span id="print-fit-info" style="white-space:nowrap;"></span>
+    </div>
     <button onclick="executePrint()" style="
       font-family:'DotGothic16',monospace;font-size:12px;
       background:#2980b9;border:2px solid #1a5c8a;
@@ -12400,11 +12411,84 @@
     if (!content) return;
     content.style.transform = '';            // 前回の縮小スケールを解除
     content.style.marginBottom = '';
-    content.innerHTML = buildDocHTML(type, 0); // 空行ゼロ（水増しなし）
+    const r = _choosePrintFit(_printFitSel, k => _docFitsOnePage(buildDocHTML(type, 0, k), k));
+    _printFitOnePage = r.fits;
+    content.innerHTML = buildDocHTML(type, 0, r.key); // 空行ゼロ（水増しなし）
+  }
+
+  // ===== 印刷の余白（2026-12-15 本人要望：項目が多いとPDFだけぎりぎり2枚に分かれる） =====
+  // 詰めるのは「下の余白」と「行・見出しの上下のすき間」だけ。文字の大きさは変えない。
+  // 上と左右の余白は変えない：窓付き封筒の宛名の位置と、左端の三つ折りの目印がずれるため。
+  const _PRINT_FITS = {
+    std:   { label: '標準',   bottom: 15, cell: 4,   line: 1.5,  gap: 1 },
+    small: { label: '小さめ', bottom: 10, cell: 2.5, line: 1.4,  gap: 0.75 },
+    min:   { label: '最小',   bottom: 7,  cell: 1.5, line: 1.25, gap: 0.5 }
+  };
+  const _PRINT_FIT_SAFETY_MM = 3; // これより残りが少ない「ぎりぎり」は、環境の差で2枚に割れるので入らない扱いにする
+  let _printFitSel = 'auto';      // プレビューを開くたびに「自動」へ戻す（書類には保存しない）
+  let _printFitOnePage = true;
+  // 自動：1枚に入るいちばんゆったりした余白。どれでも入らない書類は、詰めても意味がないので標準のまま2枚にする。
+  function _choosePrintFit(sel, fitsFn) {
+    if (sel !== 'auto' && _PRINT_FITS[sel]) return { key: sel, fits: fitsFn(sel) };
+    const key = Object.keys(_PRINT_FITS).find(k => fitsFn(k));
+    return key ? { key, fits: true } : { key: 'std', fits: false };
+  }
+  // 印刷の余白をブラウザ／OSに任せる環境か（iOS・Safari。理由は executePrint のコメント）
+  function _printUsesSystemMargin() {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+    const isIOS = /iPad|iPhone|iPod/.test(ua) ||
+                  (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isSafari = /Safari/.test(ua) && !/Chrome|CriOS|Chromium|Edg|FxiOS|Firefox/.test(ua);
+    return isIOS || isSafari;
+  }
+  // 1枚に中身を置ける高さ(mm)
+  function _printAvailMm(key) {
+    return _printUsesSystemMargin() ? 297 - 12 * 2 : 297 - 15 - _PRINT_FITS[key].bottom;
+  }
+  // 印刷ウィンドウと同じ条件（幅180mm・アプリのCSSなし）の見えない枠に入れて高さを測る。
+  // プレビューの用紙はアプリのCSS（box-sizing等）がかかり、列幅＝折り返しが印刷と変わるので測定に使わない。
+  function _docFitsOnePage(docHtml, key) {
+    const f = document.createElement('iframe');
+    f.setAttribute('aria-hidden', 'true');
+    f.style.cssText = 'position:fixed;left:-10000px;top:0;width:180mm;height:297mm;border:0;visibility:hidden;';
+    document.body.appendChild(f);
+    try {
+      const d = f.contentDocument;
+      d.open();
+      d.write('<!DOCTYPE html><html><head><style>html,body{margin:0;padding:0;overflow:hidden}table{border-collapse:collapse;width:100%}</style></head><body>' + docHtml + '</body></html>');
+      d.close();
+      const mm = d.body.firstElementChild.getBoundingClientRect().height / 96 * 25.4;
+      return mm <= _printAvailMm(key) - _PRINT_FIT_SAFETY_MM;
+    } catch (e) { console.warn('print fit measure', e); return key === 'std'; } // 測れないときは従来どおり標準
+    finally { f.remove(); }
+  }
+  function setPrintFit(v) {
+    _printFitSel = v;
+    _renderDocBalanced(_currentPreviewType);
+    scalePrintContent();
+  }
+  // いま用紙に出ている書類の余白（ワークシート等、目印の無いものは標準）
+  function _currentPrintFit() {
+    const el = document.querySelector('#print-content > [data-print-fit]');
+    const key = el ? el.getAttribute('data-print-fit') : '';
+    return _PRINT_FITS[key] ? key : '';
+  }
+  function _syncPrintFitBar() {
+    const key = _currentPrintFit();
+    const content = document.getElementById('print-content');
+    if (content) content.style.paddingBottom = _PRINT_FITS[key || 'std'].bottom + 'mm';
+    const bar = document.getElementById('print-fit-bar');
+    if (!bar) return;
+    bar.style.display = key ? 'flex' : 'none';
+    if (!key) return;
+    document.getElementById('print-fit-select').value = _printFitSel;
+    document.getElementById('print-fit-info').textContent =
+      (_printFitSel === 'auto' ? '（' + _PRINT_FITS[key].label + '）' : '') + (_printFitOnePage ? '1枚に入ります' : '2枚になりそう');
   }
 
   function openPrintPreview(type) {
     _currentPreviewType = type;
+    _printFitSel = 'auto';
     const docType = type === 'estimate' ? 'estimate' : type === 'delivery' ? 'delivery' : 'invoice';
     const label = type === 'estimate' ? '見積書 印刷プレビュー'
                 : type === 'delivery' ? '納品書 印刷プレビュー'
@@ -12430,6 +12514,7 @@
     const content = document.getElementById('print-content');
     const wrapper = document.getElementById('print-content-wrapper');
     if (!content || !wrapper) return;
+    _syncPrintFitBar(); // 全プレビュー（ワークシート含む）がここを通る
 
     // 一旦スケールをリセットして実寸を取得
     content.style.transform = '';
@@ -12517,11 +12602,8 @@
     // iOS Safari等：@page の余白指定をほぼ無視してシステム側の余白を必ず付けるので、
     //   自前の余白と二重になり、使える面積が縦横とも1割ほど減って2枚に割れていた。
     //   iOSの印刷はURL・日付を付けないので余白0にする必要もない＝システム任せにする。
-    const _ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
-    const _isIOS = /iPad|iPhone|iPod/.test(_ua) ||
-                   (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const _isSafari = /Safari/.test(_ua) && !/Chrome|CriOS|Chromium|Edg|FxiOS|Firefox/.test(_ua);
-    const _systemMargin = _isIOS || _isSafari;   // 余白をブラウザ／OSに任せる
+    const _systemMargin = _printUsesSystemMargin();   // 余白をブラウザ／OSに任せる
+    const _bottomMm = _PRINT_FITS[_currentPrintFit() || 'std'].bottom; // 下の余白（プレビューで選んだもの）
 
     // iOS Safari は「画面の幅（スマホなら390px）」で組んだページをそのまま用紙の幅に引き伸ばして印刷する。
     // そのため PC と同じ HTML でも文字が大きく・振込先が折り返して別物に見えていた（2026-09-30 本人指摘）。
@@ -12544,6 +12626,7 @@
   /* 空の余白セル（改ページのたびに繰り返されるので2ページ目以降にも余白が付く） */
   table.pg-frame > thead > tr > td,
   table.pg-frame > tfoot > tr > td { height: 15mm; border: 0; padding: 0; font-size: 0; line-height: 0; }
+  table.pg-frame > tfoot > tr > td { height: ${_bottomMm}mm; }
   /* 中身の行は改ページを許可（上の tr{page-break-inside:avoid} を打ち消す。
      打ち消さないと書類全体が1ページに押し込まれてしまう） */
   table.pg-frame > tbody > tr { page-break-inside: auto; break-inside: auto; }
@@ -16792,7 +16875,10 @@ ${tableHTML}
 
 
   // ===== Excel書式に準拠した請求書・見積書HTML生成 =====
-  function buildDocHTML(type, emptyRows) {
+  function buildDocHTML(type, emptyRows, fitKey) {
+    const _fitKey = _PRINT_FITS[fitKey] ? fitKey : 'std';
+    const _F = _PRINT_FITS[_fitKey];
+    const _g = mm => +(mm * _F.gap).toFixed(2) + 'mm'; // 上下のすき間（余白の設定で縮む）
     const _ICON = {
       invoice:  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-2px;"><path d="M5 21V4a1 1 0 0 1 1-1h9l4 4v14l-2-1-2 1-2-1-2 1-2-1-2 1z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>',
       estimate: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-2px;"><rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 7h8M8 11h2M12 11h2M16 11h0M8 15h2M12 15h2M16 15h0"/></svg>',
@@ -16832,7 +16918,7 @@ ${tableHTML}
     // 明細行収集
     let linesHTML = '';
     let rowCount = 0;
-    const tdS = 'border:1px solid #bbb;padding:4px 6px;font-size:8.5pt;vertical-align:middle;';
+    const tdS = 'border:1px solid #bbb;padding:' + _F.cell + 'px 6px;font-size:8.5pt;line-height:' + _F.line + ';vertical-align:middle;';
     const thS = `background:${headBg};color:white;border:1px solid rgba(255,255,255,0.45);padding:5px 6px;font-size:8pt;text-align:center;print-color-adjust:exact;-webkit-print-color-adjust:exact;`;
     document.querySelectorAll('.inv-line-row').forEach((tr, i) => {
       if (tr.dataset.spacer === '1') {
@@ -16902,7 +16988,7 @@ ${tableHTML}
     }
 
     return `
-    <div style="font-size:9pt;color:#111;line-height:1.5;font-family:'ＭＳ 明朝','Yu Mincho',serif;">
+    <div data-print-fit="${_fitKey}" style="font-size:9pt;color:#111;line-height:1.5;font-family:'ＭＳ 明朝','Yu Mincho',serif;">
 
       <!-- 1行目：空白（書類種別は色＝表見出し/金額枠＋タイトルで判別。バッジは廃止） -->
       <div style="height:4mm;"></div>
@@ -16956,12 +17042,12 @@ ${tableHTML}
 
       <!-- タイトル行 -->
       <div style="text-align:center;font-size:16pt;letter-spacing:8px;font-weight:bold;
-        padding:4mm 0;border-top:2px solid #111;border-bottom:2px solid #111;margin:2mm 0 3mm;">
+        padding:${_g(4)} 0;border-top:2px solid #111;border-bottom:2px solid #111;margin:${_g(2)} 0 ${_g(3)};">
         ${docTitle}
       </div>
 
       <!-- 請求日・受注No・担当（タイトル直下右寄せ） -->
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:2mm;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:${_g(2)};">
         <div style="font-size:8pt;color:#555;">${leadText}</div>
         <div style="text-align:right;font-size:8pt;">
           <div>${dateLabel}：<strong>${docDate}</strong></div>
@@ -16974,13 +17060,13 @@ ${tableHTML}
       <div style="font-size:8.5pt;margin-bottom:1mm;">
         <span style="color:#555;">作業日：</span>${workDate}
       </div>
-      <div style="font-size:8.5pt;margin-bottom:3mm;">
+      <div style="font-size:8.5pt;margin-bottom:${_g(3)};">
         <span style="color:#555;">件名：</span>${title}
       </div>
 
       <!-- 御請求金額ブロック -->
       <div style="display:flex;align-items:center;justify-content:space-between;
-        border:1.5px solid ${barColor};padding:3mm 5mm;margin-bottom:3mm;background:#fafafa;print-color-adjust:exact;-webkit-print-color-adjust:exact;">
+        border:1.5px solid ${barColor};padding:${_g(3)} 5mm;margin-bottom:${_g(3)};background:#fafafa;print-color-adjust:exact;-webkit-print-color-adjust:exact;">
         <div style="font-size:9pt;color:${barColor};font-weight:bold;">${amtLabel}</div>
         <div style="font-size:16pt;font-weight:bold;">${total}</div>
         <div style="font-size:8pt;color:#555;">内消費税(10%)　${tax}</div>
@@ -17004,7 +17090,7 @@ ${tableHTML}
       <!-- フッター（合計・備考・振込先を1ブロックに。ページ途中で割れない＋孤立させない） -->
       <div id="doc-footer-block" style="page-break-inside:avoid;break-inside:avoid;">
       <!-- 集計行 -->
-      <div style="display:flex;justify-content:flex-end;margin-bottom:4mm;">
+      <div style="display:flex;justify-content:flex-end;margin-bottom:${_g(4)};">
         <table style="border-collapse:collapse;font-size:9pt;">
           <tr>
             <td style="border:1px solid #bbb;padding:4px 12px;color:#555;">税抜額</td>
@@ -17022,15 +17108,15 @@ ${tableHTML}
         const memoTxt = (document.getElementById('inv-screen-memo')?.value || '').trim();
         return memoTxt ? `
       <!-- 備考 -->
-      <div style="border-top:1px dashed #bbb;padding-top:3mm;margin-bottom:3mm;font-size:9pt;color:#333;">
+      <div style="border-top:1px dashed #bbb;padding-top:${_g(3)};margin-bottom:${_g(3)};font-size:9pt;color:#333;">
         <div style="font-weight:bold;margin-bottom:1mm;color:#222;">備考</div>
         <div style="white-space:pre-wrap;line-height:1.6;">${escapeHtml(memoTxt)}</div>
       </div>` : '';
       })()}
       ${type === 'estimate' ? '' : `
       <!-- お振込先（見積書には出さない） -->
-      <div style="border-top:1px dashed #bbb;padding-top:3mm;font-size:8pt;color:#444;">
-        <div style="font-weight:bold;margin-bottom:2mm;color:#222;">お振込先</div>
+      <div style="border-top:1px dashed #bbb;padding-top:${_g(3)};font-size:8pt;color:#444;">
+        <div style="font-weight:bold;margin-bottom:${_g(2)};color:#222;">お振込先</div>
         <div style="display:flex;gap:10mm;">
           <div>琉球銀行　　小禄支店　　（普）149-626</div>
           <div>沖縄銀行　　牧港支店　　（普）1571727</div>

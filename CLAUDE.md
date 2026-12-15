@@ -183,6 +183,12 @@ const USER_STAFF = {
 - 同じ番号で保存・発行し直したら `_unmarkInvDeleted` で `deleted_inv` から外す。EST-/DLV- の採番（`generateNewInvNum`）は `trash_`・`deleted_inv` の番号も数えて使い回さない。
 - ゴミ箱から戻すとき、同じ番号で作り直した書類があれば上書きしてよいか聞く（`restoreCaseFromTrash`）。テスト：`tests/invoice/test-delete-doc.js`
 
+### 🖨 印刷の余白（2026-12-15）
+請求書・見積書・納品書のプレビュー上部「余白」＝自動／標準／小さめ／最小（`_PRINT_FITS`）。既定の**自動**は、1枚に入るいちばんゆったりした余白を選び、どれでも入らなければ標準のまま2枚（`_choosePrintFit`）。残り3mm未満は環境差で割れるので「入らない」扱い。開くたびに自動へ戻り、書類には保存しない。
+- 詰めるのは**下の余白と上下のすき間だけ**。文字の大きさ・上と左右の余白は変えない（窓付き封筒の宛名位置と三つ折りの目印がずれるため）。「標準」は従来と同じ出力。
+- 高さは印刷と同じ条件の見えない iframe で測る（`_docFitsOnePage`）。プレビュー用紙はアプリのCSSで列幅が変わるので測定に使わない。**印刷ウィンドウの幅や表のCSSを変えたらここも合わせる**。
+- 目安（1行の項目・備考なし、Chrome のPDFで実測）：標準17／小さめ23／最小30項目。iOS・Safari は余白がOS任せなので、主に行間で詰まる。テスト：`tests/invoice/test-print-fit.js`
+
 ### 📄 見積書・請求書のコピー（2026-11-12）
 請求書編集画面の上部「📄 コピーして新規」（`copyInvDocAsNew` → `_copyInvDocExec`）。中身は純関数 `_buildInvDocCopy`（テスト `tests/invoice/test-copy-doc.js`）。
 - **見積書**：同じ案件の別パターン用。新しい `EST-` 番号で**すぐ保存**し、元の案件 `parentNum` を引き継ぐ（T/E/P 番号の見積書なら、その番号を parentNum にする）。作業日は残し、見積日は今日。

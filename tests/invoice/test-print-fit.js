@@ -1,0 +1,41 @@
+// tests/invoice/test-print-fit.js — 印刷の余白（自動／標準／小さめ／最小）（2026-12-15）
+const { html, grabFunction, makeOk } = require('../kurosawa/_extract');
+const ok = makeOk();
+const src = html();
+(0, eval)(src.match(/  const _PRINT_FITS = \{[\s\S]*?\n  \};/)[0].replace('const ', 'var '));
+['_choosePrintFit', '_printUsesSystemMargin', '_printAvailMm', '_currentPrintFit', '_syncPrintFitBar'].forEach(n => (0, eval)(grabFunction(src, n)));
+const need = { std: 1, small: 2, min: 3 };
+const fitsFrom = lv => k => need[k] >= lv; // lv=2 なら「小さめ」から入る
+
+console.log('=== 自動 ===');
+ok(_choosePrintFit('auto', fitsFrom(1)).key === 'std', '標準で入るなら標準のまま');
+ok(_choosePrintFit('auto', fitsFrom(2)).key === 'small', 'ぎりぎりあふれるなら小さめ');
+ok(_choosePrintFit('auto', fitsFrom(3)).key === 'min', 'それでもだめなら最小');
+const no = _choosePrintFit('auto', fitsFrom(9));
+ok(no.key === 'std' && no.fits === false, 'どれでも入らなければ標準のまま2枚');
+console.log('\n=== 手で選ぶ ===');
+const m = _choosePrintFit('min', fitsFrom(1)), st = _choosePrintFit('std', fitsFrom(2));
+ok(m.key === 'min' && m.fits && st.key === 'std' && !st.fits, '選んだ余白をそのまま使う');
+console.log('\n=== 使える高さ ===');
+const nav = ua => Object.defineProperty(global, 'navigator', { value: { userAgent: ua, platform: '', maxTouchPoints: 0 }, configurable: true });
+nav('Chrome/140 Safari/537');
+ok(_printAvailMm('std') === 267 && _printAvailMm('small') === 272 && _printAvailMm('min') === 275, 'Chrome：上15mmは固定、下だけ 15／10／7mm');
+nav('iPhone Safari/605');
+ok(_printAvailMm('std') === 273 && _printAvailMm('min') === 273, 'iOS は余白がOS任せなので一定');
+console.log('\n=== ワークシートには影響しない ===');
+let marker = null;
+const els = { 'print-content': { style: {} }, 'print-fit-bar': { style: {} }, 'print-fit-select': {}, 'print-fit-info': {} };
+global.document = { getElementById: id => els[id], querySelector: () => marker && { getAttribute: () => marker } };
+global._printFitSel = 'auto'; global._printFitOnePage = true;
+marker = 'small'; _syncPrintFitBar();
+ok(els['print-fit-bar'].style.display === 'flex' && els['print-content'].style.paddingBottom === '10mm' && /小さめ.*1枚/.test(els['print-fit-info'].textContent), '請求書：選択欄と枚数の案内を出す');
+marker = null; _syncPrintFitBar();
+ok(els['print-fit-bar'].style.display === 'none' && els['print-content'].style.paddingBottom === '15mm' && _currentPrintFit() === '', 'ワークシート：選択欄を隠し、余白は従来の15mm');
+console.log('\n=== 配線 ===');
+const b = grabFunction(src, 'buildDocHTML');
+ok(/margin-top:-15mm/.test(b) && /padding-left:12mm/.test(b), '窓付き封筒の宛名の位置は変えない');
+ok(/font-size:8\.5pt;line-height:/.test(b) && Object.values(_PRINT_FITS).every(f => !('font' in f)), '文字の大きさは変えない');
+const pr = src.slice(src.indexOf('function executePrint()'), src.indexOf('// ===== 設定画面 ====='));
+ok(/tfoot > tr > td \{ height: \$\{_bottomMm\}mm; \}/.test(pr) && /_PRINT_FITS\[_currentPrintFit\(\) \|\| 'std'\]\.bottom/.test(pr), '印刷ウィンドウの下の余白に反映');
+ok(/_printFitSel = 'auto';/.test(grabFunction(src, 'openPrintPreview')), '開くたびに自動へ戻す');
+ok.done();
