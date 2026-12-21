@@ -15807,19 +15807,61 @@ ${_body}
     return res;
   }
 
+  // ===== 売上表の期間（2026-12-21：年に加えて月も選べる） =====
+  // period は 'all'（すべて）／'2026'（年）／'2026-04'（月）。日付は計上日（作業日の最終日）で見る
+  function _salesPeriodMatch(period, dateStr) {
+    const m = String(period || 'all').match(/^(\d{4})(?:-(\d{1,2}))?$/);
+    if (!m) return true;
+    const d = _parseDateForSales(dateStr);
+    if (!d || d.y !== +m[1]) return false;
+    return m[2] ? d.m === +m[2] : true;
+  }
+  function _salesPeriodLabel(period) {
+    const m = String(period || 'all').match(/^(\d{4})(?:-(\d{1,2}))?$/);
+    if (!m) return '全期間';
+    return m[1] + '年' + (m[2] ? (+m[2]) + '月' : '');
+  }
+  // 選択肢：すべて → 年（新しい順）→ その年のデータがある月（新しい順）。今年は無くても出す。
+  // keep＝今選んでいる値（データが無くなっても選択肢から消さない＝勝手に「すべて」へ戻らない）
+  function _salesPeriodOptions(dates, thisYear, keep) {
+    const ym = {};
+    const add = (y, m) => { if (!ym[y]) ym[y] = {}; if (m) ym[y][m] = true; };
+    (dates || []).forEach(ds => { const d = _parseDateForSales(ds); if (d && d.y >= 2000 && d.y <= 2100 && d.m >= 1 && d.m <= 12) add(d.y, d.m); });
+    if (thisYear) add(thisYear, 0);
+    const k = String(keep || '').match(/^(\d{4})(?:-(\d{1,2}))?$/);
+    if (k) add(+k[1], k[2] ? +k[2] : 0);
+    const out = [{ value: 'all', label: 'すべて' }];
+    Object.keys(ym).map(Number).sort((a, b) => b - a).forEach(y => {
+      out.push({ value: String(y), label: y + '年' });
+      Object.keys(ym[y]).map(Number).sort((a, b) => b - a).forEach(m => {
+        out.push({ value: y + '-' + String(m).padStart(2, '0'), label: y + '年' + m + '月' });
+      });
+    });
+    return out;
+  }
+  // プルダウンを今のデータで作り直す（中身が同じなら触らない＝選んでいる最中に閉じない）
+  function _fillSalesPeriodSelect(items) {
+    const sel = document.getElementById('sales-period');
+    if (!sel) return 'all';
+    const cur = sel.value || 'all';
+    const opts = _salesPeriodOptions((items || []).map(it => it.date), new Date().getFullYear(), cur);
+    const sig = opts.map(o => o.value).join(',');
+    if (sel.dataset.sig !== sig) {
+      sel.innerHTML = opts.map(o => '<option value="' + o.value + '">' + (o.value.length > 4 && o.value !== 'all' ? '　' : '') + o.label + '</option>').join('');
+      sel.dataset.sig = sig;
+      sel.value = cur;
+      if (sel.value !== cur) sel.value = 'all';
+    }
+    return sel.value || 'all';
+  }
+
   // 期間でフィルタした全案件を部門別に集計
-  // period: 'all' | '2026' | '2025' ...
+  // period: 'all' | '2026' | '2026-04' ...
   function _collectDeptBreakdown(period) {
     let items = (typeof _collectSalesItems === 'function') ? _collectSalesItems() : [];
     // 部門別売上も「請求済み」案件のみを集計対象にする
     items = items.filter(it => it.billed);
-    if (period && period !== 'all') {
-      const y = parseInt(period, 10);
-      items = items.filter(it => {
-        const d = _parseDateForSales(it.date);
-        return d && d.y === y;
-      });
-    }
+    if (period && period !== 'all') items = items.filter(it => _salesPeriodMatch(period, it.date));
     const totals = { produce: 0, shoot: 0, edit: 0, other: 0 };
     const cases = [];
     items.forEach(it => {
@@ -15836,20 +15878,14 @@ ${_body}
   }
 
   function renderSalesScreen() {
-    const period       = document.getElementById('sales-period').value;
     const statusFilter = document.getElementById('sales-status-filter').value;
     const sortMode     = document.getElementById('sales-sort')?.value || 'date-asc'; // 並び順（既定：請求日の古い順）
 
     let items = _collectSalesItems();
 
-    // 期間フィルタ
-    if (period !== 'all') {
-      const targetYear = parseInt(period, 10);
-      items = items.filter(it => {
-        const d = _parseDateForSales(it.date);
-        return d && d.y === targetYear;
-      });
-    }
+    // 期間フィルタ（年・月）。選択肢は今のデータから作る
+    const period = _fillSalesPeriodSelect(items);
+    if (period !== 'all') items = items.filter(it => _salesPeriodMatch(period, it.date));
 
     // ステータスフィルタ（表示リストの絞り込み）
     if (statusFilter === 'billed')   items = items.filter(it => it.billed && !it.paid);
@@ -16444,14 +16480,11 @@ ${tableHTML}
     const statusFilter = document.getElementById('sales-status-filter').value;
     // PDFは「請求済み（入金済み含む）」のみ＝未請求は載せない（月別PDFと統一・2026-07-08）
     let filtered = _collectSalesItems().filter(it => it.billed);
-    if (period !== 'all') {
-      const y = parseInt(period, 10);
-      filtered = filtered.filter(it => { const d = _parseDateForSales(it.date); return d && d.y === y; });
-    }
+    if (period !== 'all') filtered = filtered.filter(it => _salesPeriodMatch(period, it.date));
     // 「表示：」フィルタが未入金／入金済のときは請求済みの中でさらに絞る（未請求は対象外なので無視）
     if (statusFilter === 'billed')    filtered = filtered.filter(it => !it.paid); // 請求済（未入金）
     else if (statusFilter === 'paid') filtered = filtered.filter(it => it.paid);  // 入金済
-    let label = (period === 'all') ? '全期間' : (period + '年');
+    let label = _salesPeriodLabel(period);
     if (statusFilter === 'billed')    label += '・請求済（未入金）';
     else if (statusFilter === 'paid') label += '・入金済';
     else                              label += '・請求済み';

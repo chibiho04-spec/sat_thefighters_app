@@ -177,6 +177,9 @@ const USER_STAFF = {
 - 案件の無い**昔の** EST-（例 EST-26002）は番号そのまま表示。そこで「請求書」を押すと新しい受注番号の請求書を作る（`_openNewInvoiceFromEstimate`）。
 - テスト：`tests/invoice/test-est-display.js`（記号・見せる番号・採番）、`tests/invoice/test-est-unify.js`。
 
+### 📅 売上表の期間は年と月（2026-12-21）
+売上表の「期間」は すべて／年／月（`all`・`2026`・`2026-04`）。選択肢はデータから作る（`_salesPeriodOptions`＝年の新しい順、その下にデータのある月。今年は空でも出す。`_fillSalesPeriodSelect` が `renderSalesScreen` の頭で作り直す）。しぼり込みは画面・PDF・部門別とも `_salesPeriodMatch`（計上日＝作業日の最終日で判定）、見出しは `_salesPeriodLabel`。テスト：`tests/sales/test-period-month.js`
+
 ### 🗑 書類の削除は「今開いている1枚だけ」（2026-12-09）
 請求書編集画面の下の削除ボタン（`deleteInvDoc`・ボタン名は書類の種類に合わせて「この請求書／見積書／納品書を削除」。旧表記「この案件を会計室から削除」は案件ごと消えると誤解されたので廃止）。消すのは `inv_<番号>` の1件だけで、ワークシート・案件・同じ案件の他の書類は残る。ゴミ箱（`trash_`）に入り「管理室 → 削除した書類」から戻せる。
 - 未保存の書類は削除扱いにせず閉じるだけ（`deleted_inv` に載せると、その番号で保存し直したとき一覧に出なくなるため）。
