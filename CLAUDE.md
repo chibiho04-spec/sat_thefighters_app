@@ -183,6 +183,12 @@ const USER_STAFF = {
 - 同じ番号で保存・発行し直したら `_unmarkInvDeleted` で `deleted_inv` から外す。EST-/DLV- の採番（`generateNewInvNum`）は `trash_`・`deleted_inv` の番号も数えて使い回さない。
 - ゴミ箱から戻すとき、同じ番号で作り直した書類があれば上書きしてよいか聞く（`restoreCaseFromTrash`）。テスト：`tests/invoice/test-delete-doc.js`
 
+### 📥 紙の請求書の取り込み（2026-12-21）
+データ管理画面「📥 紙の請求書を取り込む」。アプリ導入前の紙の請求書をスキャン→Claude が読み取り→JSON（`{ invoices:[{num, company, title, workDate, invDate, staff, lines:[{code,name,qty,unit,price,taxable,taxKind,note}], tax, total, outsource:[{name,cost(税抜),taxable}], memo}] }`）→このボタンで確認してから登録。1件ごとに案件（projects_saved）・ワークシート（ws_ の `outsource_list`＝売上の外注費はここから）・請求書（inv_・`billed:true`）を作り、`_pushOne('order'/'child')`＋`saveInvStatus` で送る。印は `importedFrom:'paper'`。
+- 登録しないもの（`_checkPaperInvoice`）：番号が読めない／アプリかシートで使われている番号（登録直前に order・invoice を pull して再確認）／同じファイル内の2件目／取引先・作業日・明細が無い／**明細から計算した合計・消費税が紙と1円でも違う**（読み間違いを入れない）。今あるデータは書き換えない。
+- 純関数 `_paperInvTotals`・`_checkPaperInvoice`・`_buildPaperImport`。テスト：`tests/invoice/test-paper-import.js`
+- **スキャン画像と読み取り結果は公開リポジトリに入れない**（置き場：`sat/紙の請求書スキャン/`＝リポジトリの外）。
+
 ### 🖨 印刷の余白（2026-12-15）
 請求書・見積書・納品書のプレビュー上部「余白」＝自動／標準／小さめ／最小（`_PRINT_FITS`）。既定の**自動**は、1枚に入るいちばんゆったりした余白を選び、どれでも入らなければ標準のまま2枚（`_choosePrintFit`）。残り3mm未満は環境差で割れるので「入らない」扱い。開くたびに自動へ戻り、書類には保存しない。
 - 詰めるのは**下の余白と上下のすき間だけ**。文字の大きさ・上と左右の余白は変えない（窓付き封筒の宛名位置と三つ折りの目印がずれるため）。「標準」は従来と同じ出力。
@@ -327,4 +333,4 @@ const USER_STAFF = {
 
 ---
 
-最終更新：2026-12-09
+最終更新：2026-12-21

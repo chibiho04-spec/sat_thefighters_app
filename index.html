@@ -6403,6 +6403,19 @@
           onclick="document.getElementById('import-file-input').click()">📤 JSONファイルから復元</button>
       </div>
 
+      <!-- 紙の請求書の取り込み（2026-12-21） -->
+      <div class="wsd-section-head wsd-sec-blue">📥 紙の請求書を取り込む</div>
+      <div style="padding:12px 14px;">
+        <div style="font-size:12px;color:#666;line-height:1.6;margin-bottom:10px;">
+          アプリを使う前の紙の請求書を、読み取った内容のファイル（.json）から登録します。1件ごとに<strong>案件・ワークシート（外注費）・請求書（請求済み）</strong>を作ります。<br>
+          番号がもう使われているもの・明細の合計が紙の合計と合わないものは登録しません。今あるデータは書き換えません。
+        </div>
+        <input type="file" id="paper-import-input" accept=".json,application/json" style="display:none;" onchange="importPaperInvoicesFile(this.files && this.files[0]); this.value='';">
+        <button class="wsd-save-btn" style="width:100%;background:#8e44ad;border-color:#5b2c6f;box-shadow:3px 3px 0 #5b2c6f;font-size:14px;padding:12px;"
+          onclick="document.getElementById('paper-import-input').click()">📄 ファイルを選んで中身を確かめる</button>
+        <div id="paper-import-preview" style="margin-top:10px;"></div>
+      </div>
+
       <!-- 全リセット -->
       <div class="wsd-section-head" style="background:#c0392b;color:white;">⚠️ 全データリセット</div>
       <div style="padding:12px 14px 20px;">
@@ -16698,6 +16711,133 @@ ${tableHTML}
   }
 
   // ===== バックアップ：インポート =====
+  // ===== 紙の請求書の取り込み（2026-12-21 本人要望） =====
+  // アプリを使う前の紙の請求書を、読み取り結果の JSON（{ invoices:[...] }）から登録する。
+  // 1件ごとに 案件（projects_saved）・ワークシート（ws_：外注費）・請求書（inv_：請求済み）を作る。
+  // 安全のため：番号が既に使われている／明細の合計が紙の合計と合わない／必要な項目が無い ものは登録しない。既存データは書き換えない。
+  let _paperImportQueue = [];
+  // 明細から金額を出す（calcInvTotal と同じ式：課税の明細だけ10%・切り捨て）
+  function _paperInvTotals(lines, discount) {
+    let sub = 0, taxable = 0;
+    (lines || []).forEach(l => {
+      const a = (Number(l.qty) || 0) * (Number(l.price) || 0);
+      sub += a; if (l.taxable !== false) taxable += a;
+    });
+    const d = Number(discount) || 0;
+    const tax = Math.floor(Math.max(0, taxable - d) * 0.1);
+    return { subtotal: sub - d, tax, total: sub - d + tax };
+  }
+  // 登録できない理由（空配列＝登録できる）
+  function _checkPaperInvoice(r, exists) {
+    const errs = [];
+    r = r || {};
+    const num = String(r.num || '').trim();
+    if (!/^[TEPDB]\d{5}(-\d+)?$/.test(num)) errs.push('受注番号が読めない');
+    else if (exists(num)) errs.push('この番号はもう使われている');
+    if (!String(r.company || '').trim()) errs.push('取引先が無い');
+    if (!String(r.workDate || '').trim()) errs.push('作業日が無い');
+    const lines = r.lines || [];
+    if (!lines.length) errs.push('明細が無い');
+    const t = _paperInvTotals(lines, r.discount);
+    if (Number(r.total) !== t.total) errs.push('明細の合計 ¥' + t.total.toLocaleString() + ' が紙の合計 ¥' + (Number(r.total) || 0).toLocaleString() + ' と合わない');
+    if (r.tax != null && Number(r.tax) !== t.tax) errs.push('消費税 ¥' + t.tax.toLocaleString() + ' が紙の ¥' + (Number(r.tax) || 0).toLocaleString() + ' と合わない');
+    return errs;
+  }
+  // 純関数：読み取り結果1件 → 保存する3つのデータ
+  function _buildPaperImport(r, nowIso) {
+    const num = String(r.num).trim();
+    const lines = (r.lines || []).map(l => ({
+      code: String(l.code || ''), name: String(l.name || ''), qty: Number(l.qty) || 0, unit: String(l.unit || ''),
+      price: Number(l.price) || 0, taxable: l.taxable !== false, taxKind: (l.taxable === false && l.taxKind === 'fuka') ? 'fuka' : '',
+      outsource: false, red: false, note: String(l.note || ''), spacer: false
+    }));
+    const t = _paperInvTotals(lines, r.discount);
+    const outs = (r.outsource || []).map(o => ({ name: String(o.name || ''), cost: String(Number(o.cost) || 0), taxable: o.taxable !== false }))
+      .filter(o => Number(o.cost) > 0);
+    const memo = '紙の請求書から取り込み' + (r.memo ? '：' + r.memo : '');
+    const project = { num, title: String(r.title || ''), company: String(r.company || ''), date: String(r.workDate || ''),
+      type: '未定', orderType: '未定', staff: String(r.staff || ''), memo, importedFrom: 'paper', _updatedAt: nowIso };
+    const ws = { 'wsd-shootdate': String(r.workDate || ''), 'wsd-order-amount': String(t.subtotal), 'wsd-memo': memo,
+      edit_title: project.title, edit_company: project.company,
+      outsource_list: outs, 'wsd-outsource': outs.map(o => o.name).filter(Boolean).join(' / '),
+      'wsd-outsource-cost': outs.reduce((s, o) => s + (Number(o.cost) || 0), 0),
+      importedFrom: 'paper', saved_at: new Date(nowIso).toLocaleString('ja-JP'), _updatedAt: nowIso };
+    const inv = { lines, title: project.title, company: project.company, contact: String(r.contact || ''), honorific: '御中',
+      staff: project.staff, invDate: String(r.invDate || ''), workDate: String(r.workDate || ''), discount: Number(r.discount) || 0,
+      memo: '', docMode: 'invoice', billed: true, issuedAt: '紙の請求書（取込）', importedFrom: 'paper', _updatedAt: nowIso };
+    return { num, project, ws, inv, totals: t };
+  }
+  function importPaperInvoicesFile(file) {
+    const box = document.getElementById('paper-import-preview');
+    if (!file || !box) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      let data = null;
+      try { data = JSON.parse(String(rd.result || '')); } catch (e) {}
+      const list = (data && Array.isArray(data.invoices)) ? data.invoices : null;
+      if (!list) { box.innerHTML = '<div style="color:#c0392b;font-size:12px;">⚠️ 読み取り結果のファイルではないようです（invoices がありません）</div>'; return; }
+      _paperImportQueue = list;
+      _renderPaperImportPreview();
+    };
+    rd.readAsText(file);
+  }
+  function _renderPaperImportPreview(doneMsg) {
+    const box = document.getElementById('paper-import-preview');
+    if (!box) return;
+    const seen = {}; // 同じファイルの中で番号が重なっていたら、2件目からは登録しない（実際の登録でも2件目は止まる）
+    const rows = _paperImportQueue.map(r => {
+      const errs = _checkPaperInvoice(r, n => _orderNumExists(n) || !!seen[n]);
+      const k = String((r && r.num) || '').trim(); if (k) seen[k] = true;
+      return { r: r || {}, errs };
+    });
+    const okRows = rows.filter(x => !x.errs.length);
+    const sum = okRows.reduce((s, x) => s + (Number(x.r.total) || 0), 0);
+    const card = x => '<div style="border:1px solid ' + (x.errs.length ? '#e6b0aa' : '#c8e6c9') + ';background:' + (x.errs.length ? '#fdf2f1' : '#f6fbf6') + ';padding:6px 8px;margin-bottom:4px;font-size:12px;line-height:1.5;">' +
+      (x.errs.length ? '⚠️ ' : '✅ ') + '<strong>' + escapeHtml(x.r.num || '（番号なし）') + '</strong> ' + escapeHtml(x.r.company || '') + '　' + escapeHtml(x.r.title || '') +
+      '<br>作業日 ' + escapeHtml(x.r.workDate || '—') + '　¥' + (Number(x.r.total) || 0).toLocaleString() +
+      ((x.r.outsource || []).length ? '　外注 ' + x.r.outsource.length + '件' : '') +
+      (x.errs.length ? '<br><span style="color:#c0392b;">登録しません：' + escapeHtml(x.errs.join('／')) + '</span>' : '') + '</div>';
+    box.innerHTML = (doneMsg ? '<div style="background:#eafaf1;border:2px solid #27ae60;padding:8px;font-size:12px;margin-bottom:8px;">' + escapeHtml(doneMsg) + '</div>' : '') +
+      (rows.length ? '<div style="font-size:12px;margin-bottom:6px;">' + rows.length + '件中 <strong>' + okRows.length + '件</strong> を登録できます（合計 ¥' + sum.toLocaleString() + '）</div>' : '') +
+      rows.map(card).join('') +
+      (okRows.length ? '<button class="wsd-save-btn" style="width:100%;margin-top:6px;background:#8e44ad;border-color:#5b2c6f;box-shadow:3px 3px 0 #5b2c6f;font-size:14px;padding:12px;" onclick="runPaperImport()">✅ ' + okRows.length + '件を登録する</button>' : '');
+  }
+  let _paperImportBusy = false;
+  async function runPaperImport() {
+    if (_paperImportBusy || !_paperImportQueue.length) return;
+    _paperImportBusy = true;
+    const box = document.getElementById('paper-import-preview');
+    try {
+      if (box) box.insertAdjacentHTML('afterbegin', '<div style="font-size:12px;color:#2980b9;margin-bottom:6px;">🔄 他の端末の最新を確かめています…</div>');
+      // 他の端末が同じ番号を使っていないか、シートの最新を取り込んでから判定する
+      if (_gasUrlOne()) {
+        try { await pullKind('order'); } catch (e) {}
+        try { await pullKind('invoice'); } catch (e) {}
+      }
+      const nowIso = new Date().toISOString();
+      const done = [], skipped = [];
+      _paperImportQueue.forEach(r => {
+        if (_checkPaperInvoice(r, n => _orderNumExists(n)).length) { skipped.push((r && r.num) || '？'); return; }
+        const b = _buildPaperImport(r, nowIso);
+        const all = getSavedProjects(); all.push(b.project);
+        localStorage.setItem('projects_saved', JSON.stringify(all));
+        try { if (typeof wsData === 'object' && wsData) wsData[b.num] = Object.assign({}, b.project); } catch (e) {}
+        localStorage.setItem('ws_' + b.num, JSON.stringify(b.ws));
+        _unmarkInvDeleted(b.num);
+        saveInvStatus(b.num, b.inv); // 請求書は保存と同時に送信
+        _pushOne('order', b.num);
+        _pushOne('child', b.num);
+        done.push(b.num);
+      });
+      _paperImportQueue = _paperImportQueue.filter(r => done.indexOf(String((r && r.num) || '').trim()) < 0);
+      try { restoreSavedProjects(); } catch (e) {}
+      try { refreshHomeView(true); } catch (e) {}
+      try { renderInvCards(); } catch (e) {}
+      try { if (typeof renderSalesScreen === 'function') renderSalesScreen(); } catch (e) {}
+      _renderPaperImportPreview('✅ ' + done.length + '件を登録しました' + (done.length ? '（' + done.join('・') + '）' : '') +
+        (skipped.length ? '。登録しなかったもの：' + skipped.join('・') : ''));
+    } finally { _paperImportBusy = false; }
+  }
   function importDataFromFile(event) {
     const file = event.target.files[0];
     if (!file) return;
