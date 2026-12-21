@@ -2,7 +2,7 @@
 const { html, grabFunction, makeOk } = require('../kurosawa/_extract');
 const ok = makeOk();
 const src = html();
-['_lastWorkDateForSales', '_paperSameKey', '_findSamePaperContent', '_paperInvTotals', '_checkPaperInvoice', '_buildPaperImport'].forEach(n => (0, eval)(grabFunction(src, n)));
+['_lastWorkDateForSales', '_paperNormCompany', '_paperSameKey', '_findSamePaperContent', '_paperInvTotals', '_checkPaperInvoice', '_paperAttachCheck', '_paperPlan', '_buildPaperAttach', '_buildPaperImport'].forEach(n => (0, eval)(grabFunction(src, n)));
 const none = () => false;
 
 // 紙の例（T26011 と同じ形：税込の立替は不課税）
@@ -52,12 +52,35 @@ ok(_checkPaperInvoice(Object.assign({}, r, { sameContentOk: true }), none, have)
 ok(_checkPaperInvoice(r, none).length === 0 && _checkPaperInvoice(r, none, []).length === 0, '重なりが無ければ今までどおり登録できる');
 ok(_findSamePaperContent(r, [{ num: 'T26900', client: '琉球朝日放送株式会社', date: '', total: 118921 }, { num: 'T26901', client: '', date: '2026/04/14', total: 0 }]) === null, '日付や金額が空の案件とは重なり扱いにしない');
 
+console.log('\n=== 番号がもう使われている：今ある案件に請求書だけ足す ===');
+// アプリにある案件（請求書なし・受注金額は紙の税抜と同じ）
+const info = { hasCase: true, deleted: false, company: '琉球朝日放送 株式会社', title: '首里城ドローン（アプリの件名）', orderAmount: 108271, invLines: 0, status: { paid: true, memo: '元のメモ' } };
+ok(_paperAttachCheck(r, info) === '', '請求書が無く、取引先と受注金額が紙と同じ案件には足せる');
+ok(/もう請求書がある/.test(_paperAttachCheck(r, Object.assign({}, info, { invLines: 3 }))), '請求書（明細）がもうある案件には足さない＝今ある請求書を書き換えない');
+ok(/取引先が違う/.test(_paperAttachCheck(r, Object.assign({}, info, { company: '株式会社RBCビジョン' }))), '取引先が違えば足さない（番号を使い回した別の仕事）');
+ok(/受注金額 ¥108,270 が紙の税抜 ¥108,271 と違う/.test(_paperAttachCheck(r, Object.assign({}, info, { orderAmount: 108270 }))), '受注金額が1円でも違えば足さない');
+ok(/受注金額が入っていない/.test(_paperAttachCheck(r, Object.assign({}, info, { orderAmount: 0 }))), '受注金額が空の案件には足さない（同じ仕事か確かめられない）');
+ok(/案件が無い/.test(_paperAttachCheck(r, { hasCase: false })) && /削除した案件/.test(_paperAttachCheck(r, Object.assign({}, info, { deleted: true }))), '案件が無い番号・削除した案件には足さない');
+ok(_paperPlan(r, false, [], null).mode === 'new', '番号が空いていれば新しく登録');
+ok(_paperPlan(r, true, [], info).mode === 'attach', '番号が使われていて条件が合えば「請求書を足す」');
+const pl = _paperPlan(r, true, [], Object.assign({}, info, { invLines: 2 }));
+ok(pl.mode === 'skip' && /この番号はもう使われている（もう請求書がある）/.test(pl.errs[0]), '条件が合わなければ登録せず、理由を見せる');
+ok(_paperPlan(Object.assign({}, r, { total: 1 }), true, [], info).mode === 'skip', '金額が紙と合わないものは、番号が使われていても足さない');
+ok(_paperPlan(r, true, [{ num: 'T26900', client: '琉球朝日放送株式会社', date: '2026/04/14', total: 118921 }], info).mode === 'skip', '同じ内容の請求書が別の番号でもうあれば足さない');
+const at = _buildPaperAttach(r, info, '2026-12-21T00:00:00.000Z');
+ok(at.inv.billed === true && at.inv.lines.length === 4 && at.inv.workDate === '2026/04/14' && at.inv.importedFrom === 'paper', '足す請求書：明細・作業日・請求済み・取り込みの印');
+ok(at.inv.paid === true && at.inv.memo === '元のメモ', '今ある印（入金済み・メモ）は残す');
+ok(at.inv.title === '首里城ドローン（アプリの件名）' && at.inv.company === '琉球朝日放送 株式会社', '件名・取引先は案件の書き方に合わせる（取引先が2つに分かれない）');
+ok(!('project' in at) && !('ws' in at), '案件・ワークシートのデータは作らない');
+
 console.log('\n=== 配線 ===');
 const run = grabFunction(src, 'runPaperImport');
-ok(/pullKind\('order'\)[\s\S]*pullKind\('invoice'\)[\s\S]*_checkPaperInvoice\(r, n => _orderNumExists\(n\), existing\)/.test(run), '登録の直前にシートの最新を取り込んでから、番号をもう一度確かめる');
+ok(/pullKind\('order'\)[\s\S]*pullKind\('invoice'\)[\s\S]*_paperPlan\(r, _orderNumExists\(k\), existing, info\)/.test(run), '登録の直前にシートの最新を取り込んでから、番号をもう一度確かめる');
 ok(/saveInvStatus\(b\.num, b\.inv\)/.test(run) && /_pushOne\('order', b\.num\)/.test(run) && /_pushOne\('child', b\.num\)/.test(run), '案件・ワークシート・請求書を他の端末へ送る');
 ok(/_paperImportBusy/.test(run), '二重押しで二重に登録しない');
+const attBlock = (run.match(/if \(plan\.mode === 'attach'\) \{[\s\S]*?return;\s*\}/) || [''])[0];
+ok(/saveInvStatus\(a\.num, a\.inv\)/.test(attBlock) && !/projects_saved|'ws_'|_pushOne/.test(attBlock), '足すときは請求書だけ保存して送る（案件・ワークシートには触らない）');
 ok(/const existing = _paperExistingItems\(\)/.test(run) && /existing\.push\(\{ num: b\.num/.test(run), '登録のたびに一覧へ足して、同じファイルの中の同じ内容も2件目で止める');
-ok(/_orderNumExists\(n\) \|\| !!seen\[n\], existing\)/.test(grabFunction(src, '_renderPaperImportPreview')), '同じファイルの中で番号が重なっていたら、確認画面でも2件目を止めて見せる');
+ok(/seen\[k\]\) \? \{ mode: 'skip', errs: \['同じファイルの中に同じ番号がある'\] \}/.test(grabFunction(src, '_renderPaperImportPreview')), '同じファイルの中で番号が重なっていたら、確認画面でも2件目を止めて見せる');
 ok(/id="paper-import-input"/.test(src) && /importPaperInvoicesFile\(this\.files/.test(src), 'データ管理の画面から選べる');
 ok.done();

@@ -185,7 +185,8 @@ const USER_STAFF = {
 
 ### 📥 紙の請求書の取り込み（2026-12-21）
 データ管理画面「📥 紙の請求書を取り込む」。アプリ導入前の紙の請求書をスキャン→Claude が読み取り→JSON（`{ invoices:[{num, company, title, workDate, invDate, staff, lines:[{code,name,qty,unit,price,taxable,taxKind,note}], tax, total, outsource:[{name,cost(税抜),taxable}], memo}] }`）→このボタンで確認してから登録。1件ごとに案件（projects_saved）・ワークシート（ws_ の `outsource_list`＝売上の外注費はここから）・請求書（inv_・`billed:true`）を作り、`_pushOne('order'/'child')`＋`saveInvStatus` で送る。印は `importedFrom:'paper'`。
-- 登録しないもの（`_checkPaperInvoice`）：番号が読めない／アプリかシートで使われている番号（登録直前に order・invoice を pull して再確認）／同じファイル内の2件目／取引先・作業日・明細が無い／**明細から計算した合計・消費税が紙と1円でも違う**（読み間違いを入れない）。今あるデータは書き換えない。
+- 登録しないもの（`_checkPaperInvoice`）：番号が読めない／同じファイル内の2件目（登録直前に order・invoice を pull して番号を再確認）／取引先・作業日・明細が無い／**明細から計算した合計・消費税が紙と1円でも違う**（読み間違いを入れない）。今あるデータは書き換えない。
+- **番号がもう使われているとき**（同日・本人決定）：その案件に**請求書だけ足して請求済みにする**（`_paperPlan` の `attach`）。条件は全部＝案件がある・削除していない・請求書の明細がまだ無い・取引先が同じ・ワークシートの受注金額が紙の税抜と同じ（`_paperAttachCheck`）。足すのは inv_ だけで、案件・ワークシートは変えない（紙に外注メモがあっても入れない＝ワークシートで手入力）。今ある印（入金済み・メモ）は残し、件名・取引先は案件の書き方に合わせる（`_buildPaperAttach`）。条件に合わなければ理由を出して登録しない。
 - **内容が同じものも登録しない**（同日・本人要望）：番号が違っても、**取引先・作業日（最終日）・合計**が同じ請求書がアプリ（売上表と同じ集め方 `_paperExistingItems`）か同じファイルの中にあれば止めて、相手の番号を見せる（`_paperSameKey`・`_findSamePaperContent`）。取引先は空白と（株）/㈱の違いをならす。本当に別の請求書なら JSON のその1件に `"sameContentOk": true`。
 - 純関数 `_paperInvTotals`・`_paperSameKey`・`_findSamePaperContent`・`_checkPaperInvoice`・`_buildPaperImport`。テスト：`tests/invoice/test-paper-import.js`
 - **スキャン画像と読み取り結果は公開リポジトリに入れない**（置き場：`sat/紙の請求書スキャン/`＝リポジトリの外）。
