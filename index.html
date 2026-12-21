@@ -6408,7 +6408,7 @@
       <div style="padding:12px 14px;">
         <div style="font-size:12px;color:#666;line-height:1.6;margin-bottom:10px;">
           アプリを使う前の紙の請求書を、読み取った内容のファイル（.json）から登録します。1件ごとに<strong>案件・ワークシート（外注費）・請求書（請求済み）</strong>を作ります。<br>
-          番号がもう使われているもの・明細の合計が紙の合計と合わないものは登録しません。今あるデータは書き換えません。
+          番号がもう使われているもの・内容が同じ請求書（取引先・作業日・合計が同じ）がもうあるもの・明細の合計が紙の合計と合わないものは登録しません。今あるデータは書き換えません。
         </div>
         <input type="file" id="paper-import-input" accept=".json,application/json" style="display:none;" onchange="importPaperInvoicesFile(this.files && this.files[0]); this.value='';">
         <button class="wsd-save-btn" style="width:100%;background:#8e44ad;border-color:#5b2c6f;box-shadow:3px 3px 0 #5b2c6f;font-size:14px;padding:12px;"
@@ -16727,8 +16727,29 @@ ${tableHTML}
     const tax = Math.floor(Math.max(0, taxable - d) * 0.1);
     return { subtotal: sub - d, tax, total: sub - d + tax };
   }
+  // 内容が同じかを見る鍵＝取引先・作業日（最終日）・合計。番号が違っても同じ請求書の二重登録を止める（2026-12-21）
+  // 取引先は空白と（株）/㈱ の書き方の違いをならす。作業日か合計が読めないときは鍵なし（＝止めない）
+  function _paperSameKey(company, workDate, total) {
+    const c = String(company || '').normalize('NFKC').replace(/\s/g, '').replace(/\(株\)/g, '株式会社').replace(/\(有\)/g, '有限会社');
+    const m = String(_lastWorkDateForSales(workDate) || '').match(/(\d{4})\D+(\d{1,2})\D+(\d{1,2})/);
+    const t = Math.round(Number(total) || 0);
+    if (!c || !m || t <= 0) return '';
+    return c + '|' + (+m[1]) + '/' + (+m[2]) + '/' + (+m[3]) + '|' + t;
+  }
+  // existing = [{num, client, date, total, title}]（売上表と同じ集め方）。r.sameContentOk:true なら調べない（本当に別の請求書のとき用）
+  function _findSamePaperContent(r, existing) {
+    r = r || {};
+    if (r.sameContentOk === true) return null;
+    const k = _paperSameKey(r.company, r.workDate, r.total);
+    if (!k) return null;
+    const num = String(r.num || '').trim();
+    return (existing || []).find(x => x && String(x.num) !== num && _paperSameKey(x.client, x.date, x.total) === k) || null;
+  }
+  function _paperExistingItems() {
+    try { return _collectSalesItems().map(x => ({ num: x.num, client: x.client, date: x.date, total: x.total, title: x.title })); } catch (e) { return []; }
+  }
   // 登録できない理由（空配列＝登録できる）
-  function _checkPaperInvoice(r, exists) {
+  function _checkPaperInvoice(r, exists, existing) {
     const errs = [];
     r = r || {};
     const num = String(r.num || '').trim();
@@ -16741,6 +16762,8 @@ ${tableHTML}
     const t = _paperInvTotals(lines, r.discount);
     if (Number(r.total) !== t.total) errs.push('明細の合計 ¥' + t.total.toLocaleString() + ' が紙の合計 ¥' + (Number(r.total) || 0).toLocaleString() + ' と合わない');
     if (r.tax != null && Number(r.tax) !== t.tax) errs.push('消費税 ¥' + t.tax.toLocaleString() + ' が紙の ¥' + (Number(r.tax) || 0).toLocaleString() + ' と合わない');
+    const same = _findSamePaperContent(r, existing);
+    if (same) errs.push('内容が同じ請求書がもうある（' + same.num + (same.title ? ' ' + same.title : '') + '。取引先・作業日・合計が同じ）');
     return errs;
   }
   // 純関数：読み取り結果1件 → 保存する3つのデータ
@@ -16785,9 +16808,11 @@ ${tableHTML}
     const box = document.getElementById('paper-import-preview');
     if (!box) return;
     const seen = {}; // 同じファイルの中で番号が重なっていたら、2件目からは登録しない（実際の登録でも2件目は止まる）
+    const existing = _paperExistingItems(); // 内容が同じものが、アプリにも同じファイルの中にも無いか
     const rows = _paperImportQueue.map(r => {
-      const errs = _checkPaperInvoice(r, n => _orderNumExists(n) || !!seen[n]);
+      const errs = _checkPaperInvoice(r, n => _orderNumExists(n) || !!seen[n], existing);
       const k = String((r && r.num) || '').trim(); if (k) seen[k] = true;
+      if (r && !errs.length) existing.push({ num: k, client: r.company, date: r.workDate, total: r.total, title: r.title });
       return { r: r || {}, errs };
     });
     const okRows = rows.filter(x => !x.errs.length);
@@ -16816,9 +16841,11 @@ ${tableHTML}
       }
       const nowIso = new Date().toISOString();
       const done = [], skipped = [];
+      const existing = _paperExistingItems(); // シートの最新を取り込んだあとの一覧で、内容の重なりも確かめる
       _paperImportQueue.forEach(r => {
-        if (_checkPaperInvoice(r, n => _orderNumExists(n)).length) { skipped.push((r && r.num) || '？'); return; }
+        if (_checkPaperInvoice(r, n => _orderNumExists(n), existing).length) { skipped.push((r && r.num) || '？'); return; }
         const b = _buildPaperImport(r, nowIso);
+        existing.push({ num: b.num, client: b.project.company, date: b.inv.workDate, total: b.totals.total, title: b.project.title });
         const all = getSavedProjects(); all.push(b.project);
         localStorage.setItem('projects_saved', JSON.stringify(all));
         try { if (typeof wsData === 'object' && wsData) wsData[b.num] = Object.assign({}, b.project); } catch (e) {}

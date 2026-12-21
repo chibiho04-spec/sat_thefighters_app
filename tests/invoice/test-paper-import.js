@@ -2,7 +2,7 @@
 const { html, grabFunction, makeOk } = require('../kurosawa/_extract');
 const ok = makeOk();
 const src = html();
-['_paperInvTotals', '_checkPaperInvoice', '_buildPaperImport'].forEach(n => (0, eval)(grabFunction(src, n)));
+['_lastWorkDateForSales', '_paperSameKey', '_findSamePaperContent', '_paperInvTotals', '_checkPaperInvoice', '_buildPaperImport'].forEach(n => (0, eval)(grabFunction(src, n)));
 const none = () => false;
 
 // 紙の例（T26011 と同じ形：税込の立替は不課税）
@@ -38,11 +38,26 @@ ok(b.inv.lines[2].taxable === false && b.inv.lines[2].taxKind === 'fuka' && b.in
 ok(b.ws.outsource_list.length === 1 && b.ws.outsource_list[0].cost === '18000' && b.ws.outsource_list[0].taxable === true && b.ws['wsd-outsource-cost'] === 18000, 'ワークシート：外注費（0円の行は入れない・税抜で課税）');
 ok(b.ws['wsd-order-amount'] === '108271' && /紙の請求書から取り込み/.test(b.ws['wsd-memo']), 'ワークシート：受注金額（税別）とメモ');
 
+console.log('\n=== 内容が同じものは、番号が違っても登録しない ===');
+// アプリにある請求書（売上表と同じ形）。番号は違うが、取引先・作業日・合計が同じ
+const have = [{ num: 'T26900', client: '琉球朝日放送 株式会社', date: '2026/04/14', total: 118921, title: '首里城ドローン' }];
+ok(_checkPaperInvoice(r, none, have).some(e => /内容が同じ請求書がもうある（T26900/.test(e)), '取引先・作業日・合計が同じ請求書が別の番号であれば止めて、その番号を見せる');
+ok(_findSamePaperContent(r, [{ num: 'T26900', client: '琉球朝日放送㈱', date: '4/14', total: 118921 }].map(x => Object.assign(x, { date: '2026/04/14' }))) !== null, '取引先の書き方の違い（空白・㈱）は同じ会社として見る');
+ok(_findSamePaperContent(r, [{ num: 'T26900', client: '琉球朝日放送株式会社', date: '2026/04/14', total: 118920 }]) === null, '合計が1円でも違えば別の請求書');
+ok(_findSamePaperContent(r, [{ num: 'T26900', client: '琉球朝日放送株式会社', date: '2026/04/15', total: 118921 }]) === null, '作業日が違えば別の請求書');
+ok(_findSamePaperContent(r, [{ num: 'T26900', client: '株式会社RBCビジョン', date: '2026/04/14', total: 118921 }]) === null, '取引先が違えば別の請求書');
+ok(_findSamePaperContent(Object.assign({}, r, { workDate: '2026/04/09・2026/04/14' }), have) !== null, '複数日の作業日は最終日でくらべる（売上表の月の決め方と同じ）');
+ok(_findSamePaperContent(r, [{ num: 'T26011', client: '琉球朝日放送株式会社', date: '2026/04/14', total: 118921 }]) === null, '同じ番号は「番号が使われている」のほうで止める（二重に言わない）');
+ok(_checkPaperInvoice(Object.assign({}, r, { sameContentOk: true }), none, have).length === 0, '本当に別の請求書なら、ファイルに sameContentOk を付ければ登録できる');
+ok(_checkPaperInvoice(r, none).length === 0 && _checkPaperInvoice(r, none, []).length === 0, '重なりが無ければ今までどおり登録できる');
+ok(_findSamePaperContent(r, [{ num: 'T26900', client: '琉球朝日放送株式会社', date: '', total: 118921 }, { num: 'T26901', client: '', date: '2026/04/14', total: 0 }]) === null, '日付や金額が空の案件とは重なり扱いにしない');
+
 console.log('\n=== 配線 ===');
 const run = grabFunction(src, 'runPaperImport');
-ok(/pullKind\('order'\)[\s\S]*pullKind\('invoice'\)[\s\S]*_checkPaperInvoice\(r, n => _orderNumExists\(n\)\)/.test(run), '登録の直前にシートの最新を取り込んでから、番号をもう一度確かめる');
+ok(/pullKind\('order'\)[\s\S]*pullKind\('invoice'\)[\s\S]*_checkPaperInvoice\(r, n => _orderNumExists\(n\), existing\)/.test(run), '登録の直前にシートの最新を取り込んでから、番号をもう一度確かめる');
 ok(/saveInvStatus\(b\.num, b\.inv\)/.test(run) && /_pushOne\('order', b\.num\)/.test(run) && /_pushOne\('child', b\.num\)/.test(run), '案件・ワークシート・請求書を他の端末へ送る');
 ok(/_paperImportBusy/.test(run), '二重押しで二重に登録しない');
-ok(/_orderNumExists\(n\) \|\| !!seen\[n\]/.test(grabFunction(src, '_renderPaperImportPreview')), '同じファイルの中で番号が重なっていたら、確認画面でも2件目を止めて見せる');
+ok(/const existing = _paperExistingItems\(\)/.test(run) && /existing\.push\(\{ num: b\.num/.test(run), '登録のたびに一覧へ足して、同じファイルの中の同じ内容も2件目で止める');
+ok(/_orderNumExists\(n\) \|\| !!seen\[n\], existing\)/.test(grabFunction(src, '_renderPaperImportPreview')), '同じファイルの中で番号が重なっていたら、確認画面でも2件目を止めて見せる');
 ok(/id="paper-import-input"/.test(src) && /importPaperInvoicesFile\(this\.files/.test(src), 'データ管理の画面から選べる');
 ok.done();
