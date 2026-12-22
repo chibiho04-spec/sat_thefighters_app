@@ -177,6 +177,15 @@ const USER_STAFF = {
 - 案件の無い**昔の** EST-（例 EST-26002）は番号そのまま表示。そこで「請求書」を押すと新しい受注番号の請求書を作る（`_openNewInvoiceFromEstimate`）。
 - テスト：`tests/invoice/test-est-display.js`（記号・見せる番号・採番）、`tests/invoice/test-est-unify.js`。
 
+### 📆 年のない日付は「書類の番号の年」で読む（2026-12-22）
+日付を選ぶ部品は年を捨てて「3/3」と保存し、読む側は「今日の年」と決めつけていた。そのため ①12月に作った 2027年の案件が 2026年の同じ月に出る ②年が明けると 2026年の案件（年なし 330件超）が全部 2027年にずれる、の2つが起きていた（②は実データの写しで再現：売上 324件・案件 335件がずれる）。
+- **読む**：`parseDateStr(str, ctx)`・`_lastWorkDateForSales(s, ctx)`。年なしは `_looseDateYear` が決める。`ctx` は `_caseDateCtx(num)`（案件・ワークシート＝番号の年だけ。`_docBaseYear`：T26045→2026、EST-26003→2026）／`_invDateCtx(num, status)`（請求書・見積書の作業日は手で打つ欄なので、番号の年を基本に**請求日の半年より前なら翌年・半年より後なら前年**）／`_simpleDateCtx(rec)`（簡易ワークシート＝作った日に近い年）。`ctx` を渡さない呼び方だけ今までどおり今年。**案件の日程を読む場所を足すときは必ず ctx を渡す**（渡さないと年明けにずれる）。
+- **書く**：`formatDpDates(dates, ctx)`。全部が番号の年で、読み戻しても同じ日になるときだけ年なし（今までと同じ見た目）。それ以外は年つき（`2027/3/3`・`2027/1/8〜10`・`2026/12/30〜2027/1/2`）。どの書類かは `_dpCtxFor(targetId)`（`wsd-shootdate`／`np-date`／`sw-date`）。日付の入力欄を足したらここに登録。
+- **見せる**：`formatDateForDisplay(s, baseYear)` は番号とちがう年だけ年を残す（ワークシートの見出し・カード）。
+- 受注番号の年は今までどおり「作った日の年」（12月に受けた1月の仕事は T26）。
+- 直す前に年なしで入った年明けの案件は自動では直らない（番号の年＝2026年のまま）。ワークシートで日程を選び直す。
+- テスト：`tests/worksheet/test-date-year.js`
+
 ### 📅 売上表の期間は年と月（2026-12-21）
 売上表の「期間」は すべて／年／月（`all`・`2026`・`2026-04`）。選択肢はデータから作る（`_salesPeriodOptions`＝年の新しい順、その下にデータのある月。今年は空でも出す。`_fillSalesPeriodSelect` が `renderSalesScreen` の頭で作り直す）。しぼり込みは画面・PDF・部門別とも `_salesPeriodMatch`（計上日＝作業日の最終日で判定）、見出しは `_salesPeriodLabel`。テスト：`tests/sales/test-period-month.js`
 
@@ -339,4 +348,4 @@ const USER_STAFF = {
 
 ---
 
-最終更新：2026-12-21
+最終更新：2026-12-22

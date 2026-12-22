@@ -8526,7 +8526,7 @@
     Object.entries(_ws).forEach(([num, data]) => {
       if (deleted.includes(num) || !data || !data.date) return;
       if (typeof isUserInEvent !== 'function' || !isUserInEvent({ num, ...data })) return;
-      const dates = parseDateStr(data.date);
+      const dates = parseDateStr(data.date, _caseDateCtx(num));
       if (dates.some(d => d.y === cy && d.m === cm)) count++;
     });
     return count;
@@ -8542,7 +8542,7 @@
     Object.entries(_ws).forEach(([num, data]) => {
       if (deleted.includes(num) || !data || !data.date) return;
       if (typeof isUserInEvent !== 'function' || !isUserInEvent({ num, ...data })) return;
-      parseDateStr(data.date).forEach(dt => {
+      parseDateStr(data.date, _caseDateCtx(num)).forEach(dt => {
         const t = new Date(dt.y, dt.m - 1, dt.d).getTime();
         if (t < today.getTime()) return; // 過去はスキップ
         if (!best || t < best.t) best = { t, y: dt.y, m: dt.m, d: dt.d, title: data.title || num };
@@ -8855,7 +8855,62 @@
     document.fonts.ready.then(syncLoginTitles);
   }
 
+  // ===== 年のない日付の「年」の決め方（2026-12-22） =====
+  // 「3/3」「4/20〜30」のように年のない日付は、書類の番号の年で読む（T26045 → 2026年）。
+  // 以前は「今日の年」で読んでいたので、
+  //   ① 12月に作った年明けの案件（2027/3/3 を選んでも「3/3」と保存）が 2026年3月 に出る
+  //   ② 年が明けると、前の年の案件がすべて新しい年にずれる
+  // の2つが起きていた。年が番号とちがう日付は、選ぶ部品が年つき（「2027/3/3」）で書く。
+  function _docBaseYear(num) {
+    const m = String(num == null ? '' : num).trim().match(/^[A-Za-z]{1,4}-?(\d{2})\d{3,4}(?:-\d+)?$/);
+    return m ? 2000 + (+m[1]) : null;
+  }
+  // 年つきの日付だけを読む（無ければ null）
+  function _ymdOf(s) {
+    const m = String(s == null ? '' : s).match(/(\d{4})\s*[\/\-.年]\s*(\d{1,2})\s*[\/\-.月]\s*(\d{1,2})/);
+    return m ? { y: +m[1], m: +m[2], d: +m[3] } : null;
+  }
+  // 年のない「月/日」の年を決める。ctx = { base: 書類の番号の年（分からなければ null）,
+  //   ref: 手がかりの日付 {y,m,d}（請求書＝請求日／簡易ワークシート＝作った日）, both: 前の年にも寄せるか }
+  // ref があるときは、ref の半年より前になるなら翌年・（both のとき）半年より後になるなら前年とみなす。
+  // ctx が無い呼び方（書類が分からない）は今までどおり今年。
+  function _looseDateYear(mo, d, ctx) {
+    const nowY = new Date().getFullYear();
+    if (!ctx) return nowY;
+    let y = ctx.base || (ctx.ref && ctx.ref.y) || nowY;
+    if (ctx.ref && ctx.ref.y) {
+      const gap = (Date.UTC(ctx.ref.y, (ctx.ref.m || 1) - 1, ctx.ref.d || 1) - Date.UTC(y, mo - 1, d)) / 86400000;
+      if (gap > 183) y += 1;
+      else if (ctx.both && gap < -183) y -= 1;
+    }
+    return y;
+  }
+  // 案件・ワークシートの日程：番号の年だけで決める（受注日などで動かさない＝後から変わらない）
+  function _caseDateCtx(num) { return { base: _docBaseYear(num), ref: null, both: false }; }
+  // 請求書・見積書の作業日（手で打つ欄）：番号の年を基本に、請求日に近い年へ寄せる
+  function _invDateCtx(num, status) { return { base: _docBaseYear(num), ref: _ymdOf(status && status.invDate), both: true }; }
+  // 簡易ワークシート（番号なし）：作った日に近い年
+  function _simpleDateCtx(rec) {
+    let ref = _ymdOf(rec && rec.createdAt);
+    if (!ref) { const t = /^sw(\d{12,14})$/.exec(String((rec && rec.id) || '')); if (t) { const dt = new Date(+t[1]); ref = { y: dt.getFullYear(), m: dt.getMonth() + 1, d: dt.getDate() }; } }
+    if (!ref) ref = _ymdOf(rec && (rec.updatedAt || rec._updatedAt));
+    return { base: null, ref: ref, both: true };
+  }
+  // 日付を選ぶ部品が、どの書類の日付を選んでいるか
+  function _dpCtxFor(targetId) {
+    try {
+      if (targetId === 'wsd-shootdate') return _caseDateCtx((document.getElementById('ws-detail-num') || {}).textContent || '');
+      if (targetId === 'np-date') return _caseDateCtx(String(_npPrefix || '') + String((document.getElementById('np-num') || {}).value || '').trim());
+      if (targetId === 'sw-date') {
+        const rec = _swEditId ? (loadSimpleWS().find(r => r && r.id === _swEditId) || null) : null;
+        return _simpleDateCtx(rec || { createdAt: new Date().toISOString() });
+      }
+    } catch (e) {}
+    return null;
+  }
+
   // ===== カレンダーピッカー =====
+  let _dpCtx       = null; // いま選んでいる日付の書類（年の決め方）
   let _dpTargetId  = null;
   let _dpYear      = new Date().getFullYear();
   let _dpMonth     = new Date().getMonth(); // 0-based
@@ -8875,7 +8930,8 @@
   function openDatePicker(targetId) {
     if (targetId !== 'inv-screen-invdate') _dpFormatter = null; // 通常呼び出しはフォーマッターをリセット
     _dpTargetId = targetId;
-    _dpSelected = parseDateStr(document.getElementById(targetId)?.value || '');
+    _dpCtx = _dpCtxFor(targetId);
+    _dpSelected = parseDateStr(document.getElementById(targetId)?.value || '', _dpCtx);
     const now = new Date();
     _dpYear  = _dpSelected.length ? _dpSelected[0].y : now.getFullYear();
     _dpMonth = _dpSelected.length ? _dpSelected[0].m - 1 : now.getMonth();
@@ -8992,13 +9048,12 @@
 
   function updateDpResult() {
     document.getElementById('dp-result-val').textContent =
-      _dpSelected.length ? formatDpDates(_dpSelected) : '―';
+      _dpSelected.length ? formatDpDates(_dpSelected, _dpCtx) : '―';
   }
 
   // 選択した日付を日本語形式の文字列にフォーマット
-  function formatDpDates(dates) {
+  function formatDpDates(dates, ctx) {
     if (!dates.length) return '';
-    if (dates.length === 1) return `${dates[0].m}/${dates[0].d}`;
 
     // 連続する日付をグループ化
     const groups = [];
@@ -9016,19 +9071,36 @@
     }
     groups.push(group);
 
-    return groups.map(g => {
-      if (g.length === 1) return `${g[0].m}/${g[0].d}`;
+    const fmt = withYear => groups.map(g => {
       const s = g[0], e = g[g.length-1];
-      if (s.m === e.m) return `${s.m}/${s.d}〜${e.d}`;
-      return `${s.m}/${s.d}〜${e.m}/${e.d}`;
+      const S = (withYear ? s.y + '/' : '') + s.m + '/' + s.d;
+      if (g.length === 1) return S;
+      if (withYear && s.y !== e.y) return S + '〜' + e.y + '/' + e.m + '/' + e.d;
+      if (s.m === e.m && s.y === e.y) return S + '〜' + e.d;
+      return S + '〜' + e.m + '/' + e.d;
     }).join('・');
+
+    // 【2026-12-22】年なし（「5/20〜22」）で書くのは、全部が書類の年（分からなければ今年）で、
+    // 読み戻しても同じ日になるときだけ。それ以外は年つき（「2027/3/3」「2026/12/30〜2027/1/2」）。
+    const baseY = (ctx && ctx.base) || new Date().getFullYear();
+    if (dates.every(x => x.y === baseY)) {
+      const loose = fmt(false);
+      let same = false;
+      try {
+        const back = parseDateStr(loose, ctx);
+        same = back.length === dates.length && back.every((b, i) => b.y === dates[i].y && b.m === dates[i].m && b.d === dates[i].d);
+      } catch (e) {}
+      if (same) return loose;
+    }
+    return fmt(true);
   }
 
   // 文字列から日付配列にパース（既存値の復元用）
-  function parseDateStr(str) {
+  // ctx（省略可）＝年のない日付の年の決め方（_caseDateCtx / _invDateCtx / _simpleDateCtx）。省略時は今年。
+  function parseDateStr(str, ctx) {
     if (!str) return [];
     const results = [];
-    const currentYear = new Date().getFullYear();
+    let lastY = null; // 同じ文字列の中で前に書いてあった年（「2027/1/8・1/31」の 1/31 も 2027年）
     // 1日分の文字列を { y, m, d } にパース
     // 対応形式: "5/20" / "2026/5/20" / "2026-05-20" / "5月20日" / 単独の日番号（範囲の終端用）
     const parseOne = (s, defaultY, defaultM) => {
@@ -9036,18 +9108,18 @@
       const t = String(s).trim();
       // yyyy/m/d or yyyy-m-d
       let m = t.match(/(\d{4})[\/\-\.年](\d{1,2})[\/\-\.月](\d{1,2})/);
-      if (m) return { y: +m[1], m: +m[2], d: +m[3] };
+      if (m) { lastY = +m[1]; return { y: +m[1], m: +m[2], d: +m[3] }; }
       // m/d or m-d (年なし)
       m = t.match(/(\d{1,2})[\/\-\.月](\d{1,2})/);
-      if (m) return { y: defaultY || currentYear, m: +m[1], d: +m[2] };
+      if (m) return { y: defaultY || lastY || _looseDateYear(+m[1], +m[2], ctx), m: +m[1], d: +m[2] };
       // 単独の日番号（範囲の終端 "5/20〜22" の "22" など）
       m = t.match(/^\s*(\d{1,2})\s*日?\s*$/);
-      if (m && defaultM) return { y: defaultY || currentYear, m: defaultM, d: +m[1] };
+      if (m && defaultM) return { y: defaultY || lastY || _looseDateYear(defaultM, +m[1], ctx), m: defaultM, d: +m[1] };
       return null;
     };
     // 範囲を1日ずつ展開して results に積む。展開できたら true。
     const expandRange = (startStr, endStr) => {
-      const sParsed = parseOne(startStr, currentYear, null);
+      const sParsed = parseOne(startStr, null, null);
       if (!sParsed) return false;
       const eParsed = parseOne(endStr, sParsed.y, sParsed.m);
       if (!eParsed) return false;
@@ -9080,7 +9152,7 @@
       }
       // 範囲として展開できなかったら従来どおり1日分としてパース（既存の読み取りを後退させない保険）
       if (results.length === before) {
-        const p = parseOne(seg, currentYear, null);
+        const p = parseOne(seg, null, null);
         if (p) results.push(p);
       }
     });
@@ -9094,7 +9166,7 @@
   }
 
   function dpConfirm() {
-    const val = _dpFormatter ? _dpFormatter(_dpSelected) : formatDpDates(_dpSelected);
+    const val = _dpFormatter ? _dpFormatter(_dpSelected) : formatDpDates(_dpSelected, _dpCtx);
     const el  = document.getElementById(_dpTargetId);
     if (el) {
       el.value = val;
@@ -9147,7 +9219,7 @@
     Object.entries(all).forEach(([num, data]) => {
       if (deletedWS.includes(num)) return;
       if (!data.date) return;
-      const dates = parseDateStr(data.date);
+      const dates = parseDateStr(data.date, _caseDateCtx(num));
       if (dates.some(date => date.y === y && date.m === m + 1 && date.d === d)) {
         results.push({ num, ...data });
       }
@@ -9155,7 +9227,7 @@
     // 簡易ワークシート（単発の機材使用記録）も同じ日付で拾う
     try {
       _simpleWSRecords().forEach(rec => {
-        const dates = parseDateStr(rec.date) || [];
+        const dates = parseDateStr(rec.date, _simpleDateCtx(rec)) || [];
         if (dates.some(dt => dt.y === y && dt.m === m + 1 && dt.d === d)) results.push(_simpleWSAsEvent(rec));
       });
     } catch (e) {}
@@ -13284,11 +13356,12 @@ ${_body}
   // - 「2026/05/20〜2026/05/22」→「5/20〜5/22」
   // - 「2026/05/20〜22」→「5/20〜22」
   // - 「5/20」「5/20〜22」「5/20・21」は変化なし
-  function formatDateForDisplay(s) {
+  // baseYear（省略可）＝書類の番号の年。渡すと、その年とちがう日付だけ年を残す（「2027/3/3」）。
+  function formatDateForDisplay(s, baseYear) {
     if (s == null || s === '') return '';
     let t = String(s).trim();
     // yyyy/MM/dd や yyyy-MM-dd を M/d 形式に置換（年を除去）
-    t = t.replace(/(\d{4})[\/\-\.年](\d{1,2})[\/\-\.月](\d{1,2})/g, (_, y, m, d) => `${+m}/${+d}`);
+    t = t.replace(/(\d{4})[\/\-\.年](\d{1,2})[\/\-\.月](\d{1,2})/g, (_, y, m, d) => (baseYear && +y !== baseYear) ? `${+y}/${+m}/${+d}` : `${+m}/${+d}`);
     return t;
   }
 
@@ -15562,7 +15635,7 @@ ${_body}
       title:    master.title || '',
       client:   master.client || master.company || '',
       // 計上日＝作業日の最終日。無ければ従来どおり請求日→マスタ日付の順で代用
-      date:     _lastWorkDateForSales(status.workDate) || _lastWorkDateForSales(master.date) || status.invDate || master.date || '',
+      date:     _lastWorkDateForSales(status.workDate, _invDateCtx(num, status)) || _lastWorkDateForSales(master.date, _caseDateCtx(num)) || status.invDate || master.date || '',
       // 請求日（並び順の基準・2026-08-04）。集計月は上の date（作業日）のまま変えない。
       invDate:  status.invDate || master.date || '',
       subtotal: subtotalNet, tax, total,
@@ -15587,7 +15660,7 @@ ${_body}
   //   月判定に必要なのは最終日だけなので、文字列中の日付トークンも直接拾って最大を取る。
   //   誤検出よけ：年2000〜2100／月1〜12／日はその月の末日まで、を満たすものだけ採用し、
   //   「(#30)」のような裸の数字は範囲記号の直後のときだけ日として扱う。
-  function _lastWorkDateForSales(s) {
+  function _lastWorkDateForSales(s, ctx) {
     try {
       const cand = [];
       const add = (y, m, d) => {
@@ -15598,16 +15671,16 @@ ${_body}
       };
       // ① 従来どおり parseDateStr で読む（カレンダー表示と同じ解釈を保つ）
       try {
-        if (typeof parseDateStr === 'function') (parseDateStr(s) || []).forEach(x => add(x.y, x.m, x.d));
+        if (typeof parseDateStr === 'function') (parseDateStr(s, ctx) || []).forEach(x => add(x.y, x.m, x.d));
       } catch (e) {}
       // ② 文字列中の日付トークンを直接拾う（自由記述の保険）
       const str = String(s || '');
       const re = /(\d{4})\s*[\/\-.年]\s*(\d{1,2})\s*[\/\-.月]\s*(\d{1,2})|(\d{1,2})\s*[\/月]\s*(\d{1,2})/g;
-      let m;
+      let m, lastY = null; // 前に年が書いてあれば、後ろの年なしも同じ年
       while ((m = re.exec(str))) {
-        const y  = m[1] ? +m[1] : new Date().getFullYear();
         const mo = m[1] ? +m[2] : +m[4];
         const d  = m[1] ? +m[3] : +m[5];
+        const y  = m[1] ? (lastY = +m[1]) : (lastY || _looseDateYear(mo, d, ctx));
         add(y, mo, d);
         // 「5/12-14」「5/7～25」のような範囲の終端（裸の数字）も同じ月の日として拾う
         const tail = str.slice(re.lastIndex).match(/^\s*[-‐‑–—ー－〜~～]\s*(\d{1,2})(?![\d\/月])/);
@@ -15710,7 +15783,7 @@ ${_body}
           items.push({
             // 計上日＝作業日（撮影日程）の最終日。無ければ請求日で代用
             num: p.num, title: p.title || '', client: p.company || '',
-            date: _lastWorkDateForSales(status.workDate) || _lastWorkDateForSales(p.date) || status.invDate || p.date || '',
+            date: _lastWorkDateForSales(status.workDate, _invDateCtx(p.num, status)) || _lastWorkDateForSales(p.date, _caseDateCtx(p.num)) || status.invDate || p.date || '',
             // 請求日（並び順の基準・2026-08-04）。未請求案件は空＝その月の月末として並ぶ。
             invDate: status.invDate || '',
             subtotal, tax, total,
@@ -17547,7 +17620,7 @@ ${tableHTML}
       // 「企画」「演出」は別々に持たせてあるので、片方だけの分類を追加しても拾える。
       if (!_dashOrderTypeOK(d.orderType)) return;
       const dateStr = (d.date && d.date !== '日程未定') ? d.date : (p.date || '');
-      let days = []; try { days = parseDateStr(dateStr) || []; } catch (e) {}
+      let days = []; try { days = parseDateStr(dateStr, _caseDateCtx(num)) || []; } catch (e) {}
       if (!days.length) return; // 撮影日程なしは除外
       const first = days.reduce((mn, x) => { const v = x.y * 10000 + x.m * 100 + x.d; return v < mn ? v : mn; }, Infinity);
       const last  = days.reduce((mx, x) => { const v = x.y * 10000 + x.m * 100 + x.d; return v > mx ? v : mx; }, 0);
@@ -17555,20 +17628,20 @@ ${tableHTML}
       let billed = false; try { billed = !!((loadInvStatus(num) || {}).billed); } catch (e) {}
       if (billed) return; // 未請求のみ
       out.push({ num, title: d.title || p.title || '無題の案件', company: d.company || p.company || '',
-        dateStr, firstKey: first, type: d.type || '', orderType: d.orderType || '', staff: p.staff || '' });
+        dateStr, dateCtx: _caseDateCtx(num), firstKey: first, type: d.type || '', orderType: d.orderType || '', staff: p.staff || '' });
     });
     // 簡易ワークシートも現場として載せる（2026-07-31）。
     // 受注分類を持たないので DASH_ORDER_WORDS の条件は適用しない。
     // 請求の概念も無いので「日程あり＋最終日が今日以降」だけで判定する。
     try {
       _simpleWSRecords().forEach(rec => {
-        let days = []; try { days = parseDateStr(rec.date) || []; } catch (e) { days = []; }
+        let days = []; try { days = parseDateStr(rec.date, _simpleDateCtx(rec)) || []; } catch (e) { days = []; }
         if (!days.length) return;
         const first = days.reduce((mn, x) => { const v = x.y * 10000 + x.m * 100 + x.d; return v < mn ? v : mn; }, Infinity);
         const last  = days.reduce((mx, x) => { const v = x.y * 10000 + x.m * 100 + x.d; return v > mx ? v : mx; }, 0);
         if (!(last >= todayNum)) return;
         const ev = _simpleWSAsEvent(rec);
-        out.push({ num: ev.num, title: ev.title, company: '', dateStr: rec.date,
+        out.push({ num: ev.num, title: ev.title, company: '', dateStr: rec.date, dateCtx: _simpleDateCtx(rec),
           firstKey: first, type: '', orderType: ev.orderType, staff: rec.user || '', _simple: true });
       });
     } catch (e) {}
@@ -17592,7 +17665,7 @@ ${tableHTML}
     const todayKey = base.getFullYear() * 10000 + (base.getMonth() + 1) * 100 + base.getDate();
     const byKey = {};
     cases.forEach(c => {
-      let days = []; try { days = parseDateStr(c.dateStr) || []; } catch (e) {}
+      let days = []; try { days = parseDateStr(c.dateStr, c.dateCtx || _caseDateCtx(c.num)) || []; } catch (e) {}
       days.forEach(d => { const k = d.y * 10000 + d.m * 100 + d.d; (byKey[k] = byKey[k] || []).push(c); });
     });
     const DOW = ['日', '月', '火', '水', '木', '金', '土'];
@@ -17702,7 +17775,7 @@ ${tableHTML}
         if (!p || p.num == null || delSet.has(String(p.num))) return;
         const num = String(p.num);
         let dateStr = ''; try { const d = getWsDisplayData(num) || {}; dateStr = (d.date && d.date !== '日程未定') ? d.date : (p.date || ''); } catch (e) {}
-        let days = []; try { days = parseDateStr(dateStr) || []; } catch (e) {}
+        let days = []; try { days = parseDateStr(dateStr, _caseDateCtx(num)) || []; } catch (e) {}
         if (!days.length) return;
         const lastDay = days.reduce((mx, x) => { const v = x.y * 10000 + x.m * 100 + x.d; return v > mx ? v : mx; }, 0);
         if (lastDay < todayNum) return; // 過去に終わった現場は対象外（これから/進行中の重複だけ警告）
@@ -18223,9 +18296,9 @@ ${tableHTML}
   }
 
   // 撮影日程文字列 → 比較用の数値（最初の日付。無しは -1）
-  function _shootKey(dateStr) {
+  function _shootKey(dateStr, num) {
     try {
-      const arr = parseDateStr(dateStr) || [];
+      const arr = parseDateStr(dateStr, _caseDateCtx(num)) || [];
       if (!arr.length) return -1;
       const a = arr[0];
       return a.y * 10000 + a.m * 100 + a.d;
@@ -18272,7 +18345,7 @@ ${tableHTML}
       const _rd = v => String(v || '').replace(/\//g, '-');
       rows.sort((a, b) => _rd(b.receivedAt).localeCompare(_rd(a.receivedAt)) || -cmpNum(a, b));
     } else if (sort === 'shoot_desc') {
-      rows.sort((a, b) => (_shootKey(b.date) - _shootKey(a.date)) || -cmpNum(a, b));
+      rows.sort((a, b) => (_shootKey(b.date, b.num) - _shootKey(a.date, a.num)) || -cmpNum(a, b));
     } else if (sort === 'company') {
       rows.sort((a, b) => String(a.company || '').localeCompare(String(b.company || ''), 'ja') || cmpNum(a, b));
     }
@@ -18385,7 +18458,7 @@ ${tableHTML}
     //   売上は「いつ終わったか」で締めるので最終日。揃えないこと。
     const getFirstDate = num => {
       const str = getWsDateText(num);
-      const dates = parseDateStr(str);
+      const dates = parseDateStr(str, _caseDateCtx(num));
       if (!dates.length) return null;
       return new Date(dates[0].y, dates[0].m - 1, dates[0].d).getTime();
     };
@@ -19864,7 +19937,7 @@ ${tableHTML}
         contactRow.style.display = 'none';
       }
     }
-    document.getElementById('wsv-date').textContent    = formatDateForDisplay(saved['wsd-shootdate'] || data.date) || '―';
+    document.getElementById('wsv-date').textContent    = formatDateForDisplay(saved['wsd-shootdate'] || data.date, _docBaseYear(num)) || '―';
     document.getElementById('wsv-type').textContent    = saved['edit_type']     || data.type       || '―';
     document.getElementById('wsv-order').textContent   = saved['edit_order']    || data.orderType  || '―';
 
@@ -20184,7 +20257,7 @@ ${tableHTML}
     document.getElementById('ws-detail-num').textContent  = num;
     document.getElementById('wsd-title').textContent      = saved['edit_title']    || data.title     || '';
     document.getElementById('wsd-company').textContent    = saved['edit_company']  || data.company   || '';
-    document.getElementById('wsd-date').textContent       = formatDateForDisplay(saved['wsd-shootdate'] || data.date) || '';
+    document.getElementById('wsd-date').textContent       = formatDateForDisplay(saved['wsd-shootdate'] || data.date, _docBaseYear(num)) || '';
     document.getElementById('wsd-type').textContent       = saved['edit_type']     || data.type      || '';
     document.getElementById('wsd-order').textContent      = saved['edit_order']    || data.orderType || '';
 
@@ -20796,7 +20869,7 @@ ${tableHTML}
 
     // 日付を解析して今日と比較
     const dateStr = saved['wsd-shootdate'] || data.date || '';
-    const dates   = parseDateStr(dateStr);
+    const dates   = parseDateStr(dateStr, _caseDateCtx(num));
 
     if (dates.length > 0) {
       const today = new Date();
@@ -20984,7 +21057,7 @@ ${tableHTML}
       ? `<span class="ws-meta-item">🏢 ${escapeHtml(data.company)}</span>`
       : `<span class="ws-meta-item muted">🏢 取引先未設定</span>`;
     const dateHtml = data.date
-      ? `<span class="ws-date-badge">${escapeHtml(formatDateForDisplay(data.date))}</span>`
+      ? `<span class="ws-date-badge">${escapeHtml(formatDateForDisplay(data.date, _docBaseYear(num)))}</span>`
       : `<span class="ws-meta-item muted">📅 日程未設定</span>`;
     const crewHtml = crews.length
       ? crews.map(crew => `<span class="ws-crew">${escapeHtml(crew)}</span>`).join('')
@@ -21051,7 +21124,7 @@ ${tableHTML}
 
     const getDate = num => {
       const str = getWsDateText(num);
-      const dates = parseDateStr(str);
+      const dates = parseDateStr(str, _caseDateCtx(num));
       if (!dates.length) return null;
       // 撮影予定の判定には開始日、過去判定には終了日が必要なので両方返す
       return {
