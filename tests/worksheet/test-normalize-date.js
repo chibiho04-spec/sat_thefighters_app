@@ -14,6 +14,8 @@ ok(normalizeDate('2026-05-20T03:00:00.000Z') === '2026/05/20' && normalizeDate('
 ok(normalizeDate('Sun May 24 2026 00:00:00 GMT+0900 (日本標準時)') === '2026/05/24', 'Date.toString の形も読む');
 ok(normalizeDate('5/20') === '5/20' && normalizeDate('5/20〜22') === '5/20〜22' && normalizeDate('4/28・29') === '4/28・29' && normalizeDate('4/20〜30') === '4/20〜30', '手書きの形はそのまま');
 ok(normalizeDate('日程未定') === '日程未定', '日付でない文字はそのまま');
+ok(normalizeDate('5-20') === '5/20' && normalizeDate('5-20〜22') === '5/20〜22' && normalizeDate('5-20・5-21') === '5/20・5/21', '「5-20」（月-日）のハイフンは「/」にそろえる');
+ok(normalizeDate('5/12-17') === '5/12-17' && normalizeDate('5/8-7/10') === '5/8-7/10' && normalizeDate('4/22-25') === '4/22-25', '期間のハイフン（5/12-17）は変えない（前は「5/12/17」になり、シートで 2005年の日付に化けた）');
 
 console.log('\n=== 年つきの複数日を切らない ===');
 const multi = '2026/04/10・2026/04/13・2026/04/15〜2026/04/17';
@@ -25,5 +27,5 @@ ok(normalizeDate('2026/04/22-25') === '2026/04/22-25' && normalizeDate('2026/5/8
 ok(normalizeDate(' 2026/04/18・2026/04/19 ') === '2026/04/18・2026/04/19', '前後の空白は取る');
 
 console.log('\n=== 配線 ===');
-ok(/'撮影日程':\s*normalizeDate\(p\.date\)/.test(src) && /date:\s*normalizeDate\(row\['撮影日程'\]\)/.test(src), 'シートへ送るとき・受け取るときの両方がこの関数を通る');
+ok(/'撮影日程':\s*_dateForSheet\(p\.date, num\)/.test(src) && /const s = normalizeDate\(v\)/.test(grabFunction(src, '_dateForSheet')) && /date:\s*normalizeDate\(row\['撮影日程'\]\)/.test(src), 'シートへ送るとき（_dateForSheet 経由）・受け取るときの両方がこの関数を通る');
 ok.done();

@@ -1,7 +1,7 @@
 // tests/media/test-records.js — 記録の集計（通常WS・簡易WS・旧記録）とカードの現在地
 const S = require('./_setup');
 const ok = S.makeOk();
-S.load(['_normalizeMedia', '_mediaHasRecord', '_mediaDateKey', '_splitCards', '_mediaBuFlag', '_mediaRecords', '_mediaCardStatus', '_mediaFilterRows']);
+S.load(['_docBaseYear', '_ymdOf', '_looseDateYear', '_caseDateCtx', '_simpleDateCtx', '_normalizeMedia', '_mediaHasRecord', '_mediaDateKey', '_splitCards', '_mediaBuFlag', '_mediaRecords', '_mediaCardStatus', '_mediaFilterRows']);
 
 console.log('=== 日付キー ===');
 ok(_mediaDateKey('2026/08/17') === '2026-08-17' && _mediaDateKey('2026-8-7') === '2026-08-07' && _mediaDateKey('2026.08.17, 08/18') === '2026-08-17', '年付き');

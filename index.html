@@ -13091,7 +13091,7 @@ ${_body}
         out.push({
           num: p.num,
           title: p.title || saved['edit_title'] || '(無題)',
-          date:  p.date  || saved['wsd-shootdate'] || ''
+          date:  saved['wsd-shootdate'] || p.date || ''
         });
       }
     });
@@ -13379,8 +13379,20 @@ ${_body}
     }
     const s = String(v).trim();
     if (!s) return '';
+    // 【2026-12-22】時差つきの日時（シートの日付セルは「2026-04-25T15:00:00.000Z」＝日本時間 4/26 0:00 で届く）は、
+    // 日本時間の日付にする。以前は文字の先頭の年月日をそのまま切り取り、1日前（4/25）になっていた。
+    // 受注日はこれで端末をまたぐたびに1日ずつ早まっていた。端末の設定によらないよう +9時間 で固定。
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+\-]\d{2}:?\d{2})$/.test(s)) {
+      const t = Date.parse(s);
+      if (!isNaN(t)) {
+        const j = new Date(t + 9 * 3600000);
+        return j.getUTCFullYear() + '/' + String(j.getUTCMonth() + 1).padStart(2, '0') + '/' + String(j.getUTCDate()).padStart(2, '0');
+      }
+    }
     // 既に手書き形式（"5/20" / "5/20〜22" / "5/20・21" 等）はそのまま
-    if (/^\d{1,2}[\/\-\.月]\d{1,2}/.test(s) && !/^\d{4}/.test(s)) return s.replace(/-/g, '/');
+    // 【2026-12-22】「5-20」（月-日）のハイフンだけを「/」にする。以前は全部のハイフンを変えていて、
+    // 期間の「5/12-17」が「5/12/17」になり（期間が読めなくなる）、シートでは 2005年12月17日 に化けていた。
+    if (/^\d{1,2}[\/\-\.月]\d{1,2}/.test(s) && !/^\d{4}/.test(s)) return s.replace(/(^|[^\d\/])(\d{1,2})-(\d{1,2})(?![\d\/-])/g, '$1$2/$3');
     // "yyyy/m/d" / "yyyy-m-d"
     let m = s.match(/^(\d{4})[\/\-\.年](\d{1,2})[\/\-\.月](\d{1,2})/);
     if (m) {
@@ -13542,7 +13554,10 @@ ${_body}
       loadLocal: () => _loadChildRecords(), saveLocal: (list) => _saveChildRecords(list),
       toRow: (rec) => _jsonToRow(rec, '受注No', '受注No'),
       fromRow: (row) => { const r = _jsonFromRow(row); r['受注No'] = String(row['受注No'] || r['受注No'] || ''); return r; },
-      redraw: () => { try { _rerenderIfOpen('media-list-screen', () => { _mediaListInvalidate(); renderMediaList(); }); } catch (e) {} }
+      redraw: () => {
+        try { if (_repairShiftedCaseDates()) refreshHomeView(true); } catch (e) {}
+        try { _rerenderIfOpen('media-list-screen', () => { _mediaListInvalidate(); renderMediaList(); }); } catch (e) {}
+      }
     },
     simpleWS: {
       keyField: 'id', keyHeader: 'id',
@@ -13739,6 +13754,35 @@ ${_body}
     else             _setSyncStatus('fail', '⚠️ 同期に失敗（タップで確認）');
   }
 
+  // シート「案件」へ送る日程の形（2026-12-22）。シートは日付に見える文字を勝手に日付のセルに変えるので、
+  // 読みかえられても困らない形にして送る。
+  //   ・年のない1日だけの日付「12/19」→ 番号の年をつけて「2026/12/19」（シートはその時の年をつけるので、年明けに別の年になる）
+  //   ・ハイフンの期間「5/12-17」→「5/12〜17」（シートが 2005年12月17日 と読んでいた）
+  // ワークシート側の日程（wsd-shootdate）は書き換えない。
+  function _dateForSheet(v, num) {
+    const s = normalizeDate(v) || '';
+    if (!s) return '';
+    let m = s.match(/^(\d{1,2})\/(\d{1,2})$/);
+    if (m) {
+      const y = _looseDateYear(+m[1], +m[2], _caseDateCtx(num));
+      return y + '/' + String(+m[1]).padStart(2, '0') + '/' + String(+m[2]).padStart(2, '0');
+    }
+    m = s.match(/^((?:\d{4}\/)?\d{1,2}\/\d{1,2})\s*[-‐‑–—ー－]\s*(\d{1,2}(?:\/\d{1,2})?)$/);
+    if (m) return m[1] + '〜' + m[2];
+    return s;
+  }
+  // 今日の日付（端末の時刻で「2026-12-22」）。toISOString は世界標準時なので朝9時より前は前日になる。
+  function _localYmd(d) {
+    d = d || new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  // 案件の日程の文字：ワークシートの日程を先に見る（保存済み案件の date は昔の同期で1日前になっているものがある）
+  function _caseDateStr(p) {
+    if (!p) return '';
+    try { const w = (loadWS(p.num) || {})['wsd-shootdate']; if (w) return String(w); } catch (e) {}
+    return p.date || '';
+  }
+
   // アプリの案件データ（wsData[num]）→ 親シート「案件マスタ」1行ぶんの JSON へ変換
   // ※新親シート（Sat案件マスタ_2026）のヘッダー名にキーを合わせる
   function projectToOrderRow(num, p) {
@@ -13750,7 +13794,7 @@ ${_body}
       '取引先':       p.company || '',
       '取引先コード': p.clientCode || '',
       '件名・作品名': p.title || '',
-      '撮影日程':     normalizeDate(p.date) || '',
+      '撮影日程':     _dateForSheet(p.date, num),
       '作品分類':     p.type || '',
       '受注分類':     p.orderType || '',
       '備考':         p.memo || '',
@@ -14486,13 +14530,19 @@ ${_body}
   }
 
   // ---- 管理室：一覧とカードの現在地 ----
-  function _mediaDateKey(s) {
+  // ctx（どの書類の日付か）があれば、年のない日付はその書類の年で読む（2026-12-22）。
+  // 無いとき（LINE・旧記録）だけ、下の「今日に近い年」で読む。
+  // ※ 今日から決める読み方だと、記録から 275日たつと翌年の日付に化けて「いちばん新しい記録」になり、カードの現在地が狂う。
+  function _mediaDateKey(s, ctx) {
     const t = String(s || '').trim();
     let m = t.match(/(\d{4})[\/\-.年](\d{1,2})[\/\-.月](\d{1,2})/);
     if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
     m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); // 5/28/2026（Google シートの英語ロケール書式・LINE bot の一部の行）
     if (m) return m[3] + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0');
     m = t.match(/(\d{1,2})[\/\-.月](\d{1,2})/);
+    if (m && ctx && (ctx.base || ctx.ref)) {
+      return _looseDateYear(+m[1], +m[2], ctx) + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0');
+    }
     if (m) {
       // 年なしは今年。ただし今日より 90日超 先なら前年とみなす（年越しで古い記録が最新扱いになるのを防ぐ。
       // 数週間先の予定＝日程を先に入れた案件は今年のまま）
@@ -14522,14 +14572,14 @@ ${_body}
       const m = _normalizeMedia(s.media);
       if (!_mediaHasRecord(m)) return;
       const p = projects.find(pp => String(pp.num) === num) || {};
-      out.push({ src: 'ws', key: num, label: num, date: m.date || s['wsd-shootdate'] || p.date || '',
+      out.push({ src: 'ws', key: num, label: num, ctx: _caseDateCtx(num), date: m.date || s['wsd-shootdate'] || p.date || '',
                  site: s['edit_title'] || p.title || '', media: m, updatedAt: String(s._updatedAt || '') });
     });
     loadSimpleWS().forEach(r => {
       if (!r || !r.id) return;
       const m = _normalizeMedia(r.media);
       if (!_mediaHasRecord(m)) return;
-      out.push({ src: 'sw', key: String(r.id), label: '簡易', date: m.date || r.date || '',
+      out.push({ src: 'sw', key: String(r.id), label: '簡易', ctx: _simpleDateCtx(r), date: m.date || r.date || '',
                  site: r.title || r.content || '簡易ワークシート', media: m, updatedAt: String(r._updatedAt || r.updatedAt || '') });
     });
     getCachedMedia().forEach(r => {
@@ -14543,7 +14593,7 @@ ${_body}
                                           bu: _mediaBuFlag(r['BU確認']), buBy, returnBy: r['返却者'], memo: isLine ? '' : memo }),
                  updatedAt: String(r['更新日時'] || r._updatedAt || '') });
     });
-    out.forEach(r => { r._k = _mediaDateKey(r.date); });
+    out.forEach(r => { r._k = _mediaDateKey(r.date, r.ctx); });
     out.sort((a, b) => b._k.localeCompare(a._k) || b.updatedAt.localeCompare(a.updatedAt));
     return out;
   }
@@ -15402,7 +15452,7 @@ ${_body}
         if (seen.has(p.num)) return;
         seen.add(p.num);
         items.push({ num: p.num, source: 'project',
-          title: p.title || '', company: p.company || '', date: p.date || '' });
+          title: p.title || '', company: p.company || '', date: _caseDateStr(p) });
       });
     } catch(e) { console.warn(e); }
     // invData（請求書 demo データなど）
@@ -15783,7 +15833,7 @@ ${_body}
           items.push({
             // 計上日＝作業日（撮影日程）の最終日。無ければ請求日で代用
             num: p.num, title: p.title || '', client: p.company || '',
-            date: _lastWorkDateForSales(status.workDate, _invDateCtx(p.num, status)) || _lastWorkDateForSales(p.date, _caseDateCtx(p.num)) || status.invDate || p.date || '',
+            date: _lastWorkDateForSales(status.workDate, _invDateCtx(p.num, status)) || _lastWorkDateForSales(_caseDateStr(p), _caseDateCtx(p.num)) || status.invDate || _caseDateStr(p) || '',
             // 請求日（並び順の基準・2026-08-04）。未請求案件は空＝その月の月末として並ぶ。
             invDate: status.invDate || '',
             subtotal, tax, total,
@@ -15792,7 +15842,7 @@ ${_body}
           });
           return;
         }
-        items.push(_calcCaseSales(p.num, { title: p.title, client: p.company, date: p.date, lines: status.lines }));
+        items.push(_calcCaseSales(p.num, { title: p.title, client: p.company, date: _caseDateStr(p), lines: status.lines }));
       });
     } catch(e) { console.warn(e); }
     // 案件と紐づかない単独請求書も売上に含める。
@@ -19204,7 +19254,7 @@ ${tableHTML}
     ['np-company','np-title','np-date','np-staff','np-type','np-order','np-memo']
       .forEach(id => { const el = document.getElementById(id); if(el) el.value = ''; });
     // 受注日は今日を初期値（編集可）
-    { const _r = document.getElementById('np-recdate'); if (_r) _r.value = new Date().toISOString().slice(0, 10); }
+    { const _r = document.getElementById('np-recdate'); if (_r) _r.value = _localYmd(); }
 
     // セレクトを初期化・リセット
     initCrewSelects();
@@ -19389,7 +19439,7 @@ ${tableHTML}
       type: type||'未定', orderType: order||'未定', staff,
       crewC, crewA, crewA2, crewProducer, crewD, crewPm1, crewPm2, crewSound, crewEdit, memo,
       clientCode,
-      receivedAt: ((document.getElementById('np-recdate')?.value || '').replace(/\//g, '-')) || new Date().toISOString().slice(0,10),
+      receivedAt: ((document.getElementById('np-recdate')?.value || '').replace(/\//g, '-')) || _localYmd(),
       _updatedAt: new Date().toISOString() };
     wsData[num] = newProject;
     saveProject(num, newProject);
@@ -19470,6 +19520,42 @@ ${tableHTML}
     });
   }
 
+  // 【2026-12-22】昔の同期で1日前になった案件の日程を、ワークシートの日程に合わせて直す。
+  // （シートの日付セルを取り出すとき時差ぶんずれて前日になっていた。ホームのカレンダーが1日早く出る原因）
+  // 直すのは「不具合の跡」とはっきり分かるものだけ：案件の日程が年つきの1日だけで、
+  //   ① ワークシートの初日の 1〜3日前　② 2020年より前（「5/12-17」がシートで 2005年に化けたもの）
+  //   ③ 期間のハイフンが「/」に変わったもの（「4/22-25」→「4/22/25」）
+  // 純関数：直したあとの日程の文字（＝ワークシートの書き方）を返す。直さないときは null。
+  function _shiftedCaseDateFix(pDate, wsDate, num) {
+    const w = String(wsDate == null ? '' : wsDate).trim();
+    if (!w) return null;
+    const pd = String(pDate == null ? '' : pDate).trim();
+    // ③ 期間のハイフンが「/」に変わったもの（「4/22-25」→「4/22/25」。昔の normalizeDate の跡）
+    if (/-/.test(w) && /^\d{1,2}\/\d{1,2}\/\d{1,2}(?:\/\d{1,2})?$/.test(pd) && w.replace(/\s*-\s*/g, '/') === pd) return w;
+    const m = pd.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+    if (!m) return null;
+    let wd = []; try { wd = parseDateStr(w, _caseDateCtx(num)) || []; } catch (e) {}
+    if (!wd.length) return null;
+    const gap = Math.round((Date.UTC(wd[0].y, wd[0].m - 1, wd[0].d) - Date.UTC(+m[1], +m[2] - 1, +m[3])) / 86400000);
+    return ((gap >= 1 && gap <= 3) || +m[1] < 2020) ? w : null;
+  }
+  // 端末の中だけを直す（更新した日時は変えない・送信しない＝ほかの端末やシートには何もしない）。直した件数を返す。
+  function _repairShiftedCaseDates() {
+    let list; try { list = getSavedProjects(); } catch (e) { return 0; }
+    if (!Array.isArray(list)) return 0;
+    let n = 0;
+    list.forEach(p => {
+      if (!p || !p.num || !/^\d{1,4}\/\d{1,2}\/\d{1,2}(?:\/\d{1,2})?$/.test(String(p.date || '').trim())) return;
+      let w = ''; try { w = (loadWS(p.num) || {})['wsd-shootdate'] || ''; } catch (e) {}
+      const fix = _shiftedCaseDateFix(p.date, w, p.num);
+      if (fix == null) return;
+      p.date = fix; n++;
+      try { if (wsData[p.num]) wsData[p.num].date = fix; } catch (e) {}
+    });
+    if (n) { try { localStorage.setItem('projects_saved', JSON.stringify(list)); } catch (e) {} }
+    return n;
+  }
+
   function restoreSavedProjects() {
     // 静的ワークシートの編集値を localStorage から wsData に反映
     Object.keys(wsData).forEach(num => {
@@ -19480,6 +19566,8 @@ ${tableHTML}
       if (saved['edit_order'])   wsData[num].orderType = saved['edit_order'];
       if (saved['wsd-shootdate'])wsData[num].date      = saved['wsd-shootdate'];
     });
+    // 昔の同期で1日前になった日程を直してから復元する
+    try { _repairShiftedCaseDates(); } catch (e) {}
     // 保存済み新規案件を復元
     getSavedProjects().forEach(p => {
       const { num, ...data } = p;
