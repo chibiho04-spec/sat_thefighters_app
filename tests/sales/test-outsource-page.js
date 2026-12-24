@@ -4,7 +4,7 @@
 const { html, grabFunction, makeOk } = require('../kurosawa/_extract');
 const ok = makeOk();
 const src = html();
-['escapeHtml', '_salesOutsourceList', '_osVendorSplit', '_salesOutsourceByVendor', '_salesOutsourcePageHTML'].forEach(n => (0, eval)(grabFunction(src, n)));
+['escapeHtml', '_salesOutsourceList', '_osVendorSplit', '_osLooksSame', '_osGroupSimilar', '_osColumnCount', '_salesOutsourceByVendor', '_salesOutsourcePageHTML'].forEach(n => (0, eval)(grabFunction(src, n)));
 
 const items = [
   { num: 'T26004', total: 55000, outsourceCost: 5000, outsourceItems: [{ name: '平岡風馬（指名手当）', cost: 5000 }] },
@@ -56,17 +56,41 @@ ok(v.total === sumOs && v.rows.reduce((s, r) => s + r.cost, 0) + v.tax === v.tot
 const none = _salesOutsourceByVendor([items[2]]);
 ok(none.rows.length === 0 && none.total === 0 && _salesOutsourceByVendor(null).rows.length === 0, '外注費が無い・空');
 
+console.log('\n=== 書き方はちがうが、たぶん同じ外注先はとなりに並べる（足しはしない） ===');
+const R = (name, notes) => ({ name, notes: notes || [], cost: 1 });
+ok(_osLooksSame(R('CMC'), R('CMCふうま')) && _osLooksSame(R('なんぶてっく'), R('なんぶてっく沖縄')), '片方がもう片方の頭');
+ok(_osLooksSame(R('パッションかいゆう'), R('パッションプロモーション')), '頭の3文字以上が同じ');
+ok(_osLooksSame(R('照明AND OKINAWA', ['知念']), R('照明助手', ['AND内山'])) && _osLooksSame(R('ディスク', ['XDCAM']), R('XDCAM')), 'アルファベットの単語が、相手の名前か但し書きにある');
+ok(!_osLooksSame(R('上原章悟'), R('上原覚史')) && !_osLooksSame(R('城間心'), R('城間大嘉')) && !_osLooksSame(R('小野寛明'), R('小橋川和弘')), '名字が同じだけの別の人はいっしょにしない');
+ok(!_osLooksSame(R('Wish Pro'), R('G.Grip')) && !_osLooksSame(R('棚原克次', ['CA']), R('洲鎌健太朗', ['CA'])) && !_osLooksSame(R('Brand', []), R('照明AND OKINAWA')), '2文字の単語・但し書きどうし・単語の一部だけでは同じにしない');
+ok(!_osLooksSame(R(''), R('CMC')) && !_osLooksSame(null, R('CMC')), '空');
+const g = _osGroupSimilar([R('ポイントブランク'), R('CMCふうま'), R('大浦康二'), R('照明AND OKINAWA'), R('パッションかいゆう'), R('城間心'), R('照明助手', ['AND内山']), R('CMC'), R('城間大嘉'), R('パッションプロモーション')]);
+ok(g.map(r => r.name).join('|') === 'ポイントブランク|CMCふうま|CMC|大浦康二|照明AND OKINAWA|照明助手|パッションかいゆう|パッションプロモーション|城間心|城間大嘉', '似た名前はとなりへ・ほかは出てきた順のまま: ' + g.map(r => r.name).join('|'));
+ok(g.length === 10 && g.reduce((t, r) => t + r.cost, 0) === 10 && _osGroupSimilar([]).length === 0 && _osGroupSimilar(null).length === 0, '行は増えも減りもしない（金額は変わらない）');
+
+console.log('\n=== 1枚に収める：行が多い月は表を横に並べる ===');
+ok(_osColumnCount(1) === 1 && _osColumnCount(26) === 1 && _osColumnCount(27) === 2 && _osColumnCount(54) === 2 && _osColumnCount(55) === 3 && _osColumnCount(300) === 3, '26行まで1つ・54行まで2つ・それより多ければ3つ');
+const many = n => ({ rows: Array.from({ length: n }, (_, i) => ({ name: '外注先' + i, notes: [], cost: 1000 })), tax: 100 * n, total: 1100 * n });
+const tables = h => (h.match(/<table class="os-tbl">/g) || []).length;
+const rowsIn = h => h.split('<table class="os-tbl">').slice(1).map(t => (t.match(/<tr[ >]/g) || []).length - 1);
+const p10 = _salesOutsourcePageHTML(many(10), 'x', 99999), p40 = _salesOutsourcePageHTML(many(40), 'x', 999999), p90 = _salesOutsourcePageHTML(many(90), 'x', 9999999);
+ok(tables(p10) === 1 && /os-c1/.test(p10) && tables(p40) === 2 && /os-c2/.test(p40) && tables(p90) === 3 && /os-c3/.test(p90), '10件は1つ・40件は2つ・90件は3つの表');
+ok(rowsIn(p40).join(',') === '22,22' && rowsIn(p90).join(',') === '32,32,30', '表の長さはほぼ同じ: ' + rowsIn(p40) + ' / ' + rowsIn(p90));
+ok([p10, p40, p90].every(h => { const last = h.slice(h.lastIndexOf('<table class="os-tbl">')); return ['消費税', '計（外注費）', '請求合計（税込）', '粗利（請求合計 − 外注費）'].every(w => last.includes(w)) && (h.match(/計（外注費）/g) || []).length === 1; }), '消費税・計・請求合計・粗利は、最後の表にまとめて1回だけ');
+ok([10, 40, 90].every((n, i) => ([p10, p40, p90][i].match(/<td class="nm">外注先\d+<\/td>/g) || []).length === n), '外注先の行は1つも欠けない');
+ok(/<div class="os-page"><div class="os-fit">/.test(p40), '1枚に収めるための枠（os-fit）');
+
 console.log('\n=== ページを作る ===');
 const page = _salesOutsourcePageHTML(v, '2026-04', sumTotal);
 ok(/class="os-page"/.test(page) && /外注費のまとめ/.test(page) && page.includes('2026-04') && page.includes('外注先 9件'), '改ページ用の枠・見出し・期間・外注先の数');
 ok(/<th>外注先<\/th><th[^>]*>金額<\/th>/.test(page) && (page.match(/<th/g) || []).length === 3, '列は 外注先 と 金額 だけ（<thead> と th 2つ）');
 ok(!/T26004|T26010|P26040|受注No|件名|取引先/.test(page), '案件の番号・件名・取引先は載せない');
-ok(page.includes('<td>棚原克次<span class="os-sub">（音声）</span></td><td class="num">¥38,000</td>') && page.includes('<td>下村雄祐</td><td class="num">¥69,000</td>'), '外注先（但し書き）と合計の金額');
-ok(page.includes('<td>城間心<span class="os-sub">（機材・指名手当・車）</span></td><td class="num">¥36,000</td>') && (page.match(/城間心/g) || []).length === 1, '同じ外注先は1行だけ');
+ok(page.includes('<td class="nm">棚原克次<span class="os-sub">（音声）</span></td><td class="num">¥38,000</td>') && page.includes('<td class="nm">下村雄祐</td><td class="num">¥69,000</td>'), '外注先（但し書き）と合計の金額');
+ok(page.includes('<td class="nm">城間心<span class="os-sub">（機材・指名手当・車）</span></td><td class="num">¥36,000</td>') && (page.match(/城間心/g) || []).length === 1, '同じ外注先は1行だけ');
 ok(page.includes('A&lt;b&gt;&amp;C') && page.includes('（x&lt;y）') && !page.includes('A<b>&C'), '文字は無害化してから入れる（但し書きも）');
 const tail = page.slice(page.indexOf('消費税</td>'));
-ok(/^消費税<\/td><td class="num tax">¥25,000<\/td><\/tr><tr class="sum"><td>計（外注費）<\/td><td class="num">¥\d[\d,]*<\/td><\/tr><tr class="sum"><td>粗利/.test(tail), '下は 消費税 → 計 → 粗利 の順（事務の表と同じ）');
-ok(page.includes('>' + '¥' + sumOs.toLocaleString('ja-JP') + '<') && page.includes('>' + '¥' + (sumTotal - sumOs).toLocaleString('ja-JP') + '<') && page.includes('請求合計 ¥' + sumTotal.toLocaleString('ja-JP')), '計＝外注費の合計、粗利＝請求合計−外注費');
+ok(/^消費税<\/td><td class="num tax">¥25,000<\/td><\/tr><tr class="sum"><td class="nm">計（外注費）<\/td><td class="num">¥\d[\d,]*<\/td><\/tr><tr><td class="nm">請求合計（税込）<\/td><td class="num">¥\d[\d,]*<\/td><\/tr><tr class="sum"><td class="nm">粗利/.test(tail), '下は 消費税 → 計 → 請求合計 → 粗利 の順');
+ok(page.includes('>' + '¥' + sumOs.toLocaleString('ja-JP') + '<') && page.includes('>' + '¥' + (sumTotal - sumOs).toLocaleString('ja-JP') + '<') && page.includes('>¥' + sumTotal.toLocaleString('ja-JP') + '<'), '計＝外注費の合計、請求合計、粗利＝請求合計−外注費');
 const noTax = _salesOutsourcePageHTML(_salesOutsourceByVendor([items[0]]), 'x', 55000);
 ok(!noTax.includes('消費税</td>') && noTax.includes('¥5,000') && noTax.includes('¥50,000'), '消費税が無い月は消費税の行を出さない');
 ok(_salesOutsourcePageHTML(none, '2026-04', 22000) === '' && _salesOutsourcePageHTML(null, 'x', 0) === '', '外注費が無い月はページを足さない');
@@ -76,6 +100,9 @@ const doc = grabFunction(src, '_buildSalesPrintDoc');
 ok(/_salesOutsourcePageHTML\(_salesOutsourceByVendor\(filtered\), fileLabel, sumTotal\)/.test(doc), '売上表PDFの中身を作るところで、売上表と同じ合計を渡して足す');
 ok(doc.indexOf('${tableHTML}') > 0 && doc.indexOf('${osHTML}') > doc.indexOf('${tableHTML}'), '売上表のあと（最後）に置く');
 ok(/\.os-page\s*\{[^}]*break-before:\s*page/.test(doc) && /\.os-page\s*\{[^}]*page-break-before:\s*always/.test(doc), '新しいページから始める');
+ok(/\.os-fit\s*\{[^}]*width:277mm/.test(doc) && /querySelector\('\.os-fit'\)/.test(doc) && /setProperty\('--k'/.test(doc) && /height:186mm/.test(doc) && /font-size:calc\(9pt \* var\(--k\)\)/.test(doc), '1枚より長いときは表の文字と行を小さくする仕上げが入っている');
+ok(/<\\\/script>/.test(doc) && !/<\/script>/.test(doc), '印刷の窓に入れる script の閉じは「<\\/script>」と書く（そのまま書くとアプリ本体の script が切れる）');
+ok(/td\.nm\s*\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis/.test(doc), '長い名前は1行のまま（はみ出しは…）＝行の高さがそろう');
 const open = grabFunction(src, '_openSalesPrint');
 ok(/_buildSalesPrintDoc\(filtered, fileLabel\)/.test(open) && /win\.print\(\)/.test(open), '印刷の窓は今までどおり');
 ok(/_openSalesPrint\(filtered, monthKey\)/.test(grabFunction(src, 'exportSalesPDFForMonth')) && /_openSalesPrint\(filtered, label\)/.test(grabFunction(src, 'exportSalesPDF')), '月ごとのPDF・上のPDFボタンの両方に出る');

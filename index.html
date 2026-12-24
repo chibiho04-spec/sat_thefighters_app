@@ -16579,23 +16579,65 @@ ${_body}
       row.cost += r.cost;
       v.notes.forEach(n => { if (row.notes.indexOf(n) < 0) row.notes.push(n); });
     }));
-    return { rows: rows, tax: tax, total: list.total };
+    return { rows: _osGroupSimilar(rows), tax: tax, total: list.total };
   }
+  // 【2026-12-24】書き方はちがうが「たぶん同じ外注先」かどうかを、名前の文字だけで見る（純関数）。
+  // 足しはしない＝となりの行に並べるだけなので、外れても金額は変わらない。
+  //   ① 片方の名前が、もう片方の名前の頭になっている（CMC と CMCふうま）
+  //   ② 頭の3文字以上が同じ（パッションかいゆう と パッションプロモーション。2文字だと「上原章悟／上原覚史」が同じ扱いになるので3文字）
+  //   ③ 名前の中のアルファベットの単語（3文字以上）が、相手の名前か但し書きにある（照明AND OKINAWA と 照明助手（AND内山））
+  function _osLooksSame(a, b) {
+    const nm = x => String((x && x.name) || '').replace(/\s/g, '').toLowerCase();
+    const na = nm(a), nb = nm(b);
+    if (!na || !nb) return false;
+    const sh = na.length <= nb.length ? na : nb, lg = na.length <= nb.length ? nb : na;
+    if (sh.length >= 2 && lg.indexOf(sh) === 0) return true;
+    let k = 0; while (k < sh.length && sh.charAt(k) === lg.charAt(k)) k++;
+    if (k >= 3) return true;
+    const words = t => (String(t || '').toLowerCase().match(/[a-z]{3,}/g) || []);
+    const all = x => words(String((x && x.name) || '') + ' ' + ((x && x.notes) || []).join(' '));
+    const hit = (x, y) => { const w = all(y); return words(x && x.name).some(t => w.indexOf(t) >= 0); };
+    return hit(a, b) || hit(b, a);
+  }
+  // 似た名前どうしをひとかたまりにして、となりに並べる。かたまりの順は最初に出てきた順のまま。
+  function _osGroupSimilar(rows) {
+    rows = rows || [];
+    const g = rows.map((_, i) => i);
+    const find = i => { while (g[i] !== i) i = g[i]; return i; };
+    for (let i = 0; i < rows.length; i++) for (let j = i + 1; j < rows.length; j++) {
+      if (_osLooksSame(rows[i], rows[j])) { const a = find(i), b = find(j); if (a !== b) g[Math.max(a, b)] = Math.min(a, b); }
+    }
+    return rows.map((r, i) => ({ r: r, i: i, k: find(i) })).sort((x, y) => (x.k - y.k) || (x.i - y.i)).map(x => x.r);
+  }
+  // 1枚に収めるための列の数：行が多い月は、表を横に2つ・3つ並べる（lines＝外注先の行＋下の合計の行）
+  function _osColumnCount(lines) { return lines <= 26 ? 1 : (lines <= 54 ? 2 : 3); }
   // 「外注費のまとめ」のページ（新しいページから始まる）。外注費が1件も無ければ ''（ページを足さない）。
   // 形は事務の月計の表に合わせる：外注先／金額 … 消費税 … 計 … 粗利。salesTotal は売上表の合計（税込の請求合計）。
   function _salesOutsourcePageHTML(v, label, salesTotal) {
     if (!v || !v.rows || !v.rows.length || !(v.total > 0)) return '';
     const esc = escapeHtml;
     const yen = n => '¥' + (Number(n) || 0).toLocaleString('ja-JP');
-    const body = v.rows.map(r => `<tr><td>${esc(r.name)}${(r.notes && r.notes.length) ? '<span class="os-sub">（' + esc(r.notes.join('・')) + '）</span>' : ''}</td><td class="num">${yen(r.cost)}</td></tr>`).join('')
-      + (v.tax > 0 ? `<tr><td class="tax">消費税</td><td class="num tax">${yen(v.tax)}</td></tr>` : '')
-      + `<tr class="sum"><td>計（外注費）</td><td class="num">${yen(v.total)}</td></tr>`
-      + `<tr class="sum"><td>粗利（請求合計 ${yen(salesTotal)} − 外注費）</td><td class="num">${yen((Number(salesTotal) || 0) - v.total)}</td></tr>`;
-    return '<div class="os-page">'
+    const cells = v.rows.map(r => `<tr><td class="nm">${esc(r.name)}${(r.notes && r.notes.length) ? '<span class="os-sub">（' + esc(r.notes.join('・')) + '）</span>' : ''}</td><td class="num">${yen(r.cost)}</td></tr>`);
+    const foot = [];
+    if (v.tax > 0) foot.push(`<tr><td class="nm tax">消費税</td><td class="num tax">${yen(v.tax)}</td></tr>`);
+    foot.push(`<tr class="sum"><td class="nm">計（外注費）</td><td class="num">${yen(v.total)}</td></tr>`);
+    foot.push(`<tr><td class="nm">請求合計（税込）</td><td class="num">${yen(salesTotal)}</td></tr>`);
+    foot.push(`<tr class="sum"><td class="nm">粗利（請求合計 − 外注費）</td><td class="num">${yen((Number(salesTotal) || 0) - v.total)}</td></tr>`);
+    // 1枚に収める：行が多ければ表を横に並べる（下の合計の行は、最後の表にまとめて置く）
+    const n = _osColumnCount(cells.length + foot.length);
+    const per = Math.ceil((cells.length + foot.length) / n);
+    const head = '<thead><tr><th>外注先</th><th class="am">金額</th></tr></thead>';
+    let cols = '';
+    for (let c = 0; c < n; c++) {
+      const part = (c < n - 1) ? cells.slice(c * per, (c + 1) * per) : cells.slice(c * per).concat(foot);
+      if (part.length) cols += '<div class="os-col"><table class="os-tbl">' + head + '<tbody>' + part.join('') + '</tbody></table></div>';
+    }
+    // .os-fit は幅を紙に合わせて固定した枠。それでも1枚より長いときは、印刷の窓の中で表の文字と行を小さくする（_buildSalesPrintDoc の最後）
+    return '<div class="os-page"><div class="os-fit">'
       + `<h1>外注費のまとめ<span class="meta">${esc(label)}　外注先 ${v.rows.length}件　${new Date().toLocaleDateString('ja-JP')}</span></h1>`
-      + '<p class="os-note">同じ外注先は1行にまとめて合計しています（かっこの中は内訳の但し書き）。課税の外注は税抜の金額で、消費税はまとめて1行です。</p>'
-      + '<table class="os-tbl"><thead><tr><th>外注先</th><th style="width:34mm;">金額</th></tr></thead><tbody>' + body + '</tbody></table>'
-      + '</div>';
+      + '<p class="os-note">同じ外注先は1行にまとめて合計しています（かっこの中は内訳の但し書き）。名前の似た外注先はとなりに並べています。課税の外注は税抜の金額で、消費税はまとめて1行です。</p>'
+      + `<div class="os-cols os-c${n}">` + cols + '</div>'
+      + '</div></div>';
   }
 
   // 売上表を PDF として印刷する共通処理（exportSalesPDF / exportSalesPDFForMonth から使う）。
@@ -16694,13 +16736,39 @@ ${_body}
   thead { display:table-header-group; }
   .os-page { page-break-before: always; break-before: page; }
   .os-note { font-size:8pt; color:#555; margin:0 0 6px; }
-  table.os-tbl { width:160mm; }
-  table.os-tbl td { font-size:9.5pt; padding:2.5px 7px; }
-  .os-sub { color:#555; font-size:8.5pt; }
+  .os-fit { width:277mm; display:flow-root; --k:1; }
+  .os-cols { display:flex; gap:4mm; align-items:flex-start; }
+  .os-col { flex:1 1 0; min-width:0; }
+  .os-c1 .os-col { flex:0 0 160mm; }
+  table.os-tbl { width:100%; table-layout:fixed; }
+  table.os-tbl th, table.os-tbl td { font-size:calc(9pt * var(--k)); padding:calc(2px * var(--k)) 6px; }
+  table.os-tbl td.nm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  table.os-tbl th.am { width:27mm; }
+  .os-sub { color:#555; font-size:calc(8pt * var(--k)); }
 </style></head><body>
 <h1>売上表<span class="meta">${esc(fileLabel)}　${filtered.length}件　${today}</span></h1>
 ${tableHTML}
 ${osHTML}
+<script>
+// 外注費のまとめを1枚に収める：枠が紙（A4横・余白8mm＝縦194mm）より長ければ、表の文字と行を小さくする
+(function () {
+  try {
+    var el = document.querySelector('.os-fit'); if (!el) return;
+    var probe = document.createElement('div');
+    probe.style.cssText = 'position:absolute;visibility:hidden;width:1px;height:186mm;';
+    document.body.appendChild(probe);
+    var max = probe.offsetHeight; document.body.removeChild(probe);
+    // 文字と行のすき間を少しずつ小さくして、測り直す（幅は変えない＝名前の入る幅はそのまま）
+    var k = 1;
+    for (var i = 0; i < 10 && max > 0; i++) {
+      var h = el.getBoundingClientRect().height;
+      if (h <= max || k <= 0.4) break;
+      k = Math.max(0.4, k * (max / h) * 0.98);
+      el.style.setProperty('--k', String(Math.floor(k * 1000) / 1000));
+    }
+  } catch (e) {}
+})();
+<\/script>
 </body></html>`;
   }
 
