@@ -16515,7 +16515,8 @@ ${_body}
     _openSalesPrint(filtered, monthKey);
   }
 
-  // 【2026-12-24】売上表PDFの最後のページ「外注費のまとめ」用：外注費のある案件だけを集める（純関数）。
+  // 【2026-12-24】売上表PDFの最後のページ「外注費のまとめ」のもと：外注費のある案件だけを集める（純関数）。
+  // ページには外注先ごとの合計（_salesOutsourceByVendor）を出す。ここは案件ごとの行をそろえる役。
   // 金額は売上表の「外注費」列とまったく同じもの（it.outsourceItems / it.outsourceCost）を使う。
   //   課税の外注＝税抜の金額＋案件ごとの「消費税」行／非課税＝そのまま。
   // 明細の合計が外注費と合わないときは、売上表と同じく「外注費」1行にまとめる（金額をずらさない）。
@@ -16534,39 +16535,50 @@ ${_body}
     const paidTotal = cases.reduce((t, c) => t + (c.paid ? c.cost : 0), 0);
     return { cases: cases, total: total, paidTotal: paidTotal, unpaidTotal: total - paidTotal };
   }
+  // 【2026-12-24】外注先の名前をそろえる（同じ外注先を1行にまとめるため）。
+  //   ・全角/半角のゆれをならす（ﾎﾟｲﾝﾄﾌﾞﾗﾝｸ(正樹) と ポイントブランク（正樹）は同じ）
+  //   ・名前のうしろの日数を外す（「棚原克次（1日）」「ポイントブランク（正樹）2日」→ 日数なし）
+  //   ・（指名手当）（ドローン）などの但し書きは残す＝別の行（事務の手書きの表と同じ分け方）
+  function _osVendorLabel(name) {
+    let t = String(name == null ? '' : name);
+    try { t = t.normalize('NFKC'); } catch (e) {}
+    t = t.replace(/\(\s*(?:\d+(?:\.\d+)?|半)\s*日間?\s*\)/g, '')
+         .replace(/\s*\d+(?:\.\d+)?\s*日間?\s*$/, '')
+         .replace(/\s+/g, ' ').trim();
+    t = t.replace(/\(/g, '（').replace(/\)/g, '）');
+    return t || '外注';
+  }
+  // 外注先ごとの合計（純関数）。並びは売上表に出てくる順。
+  // 金額は入力した金額そのまま（課税の外注＝税抜／非課税＝そのまま）。消費税は案件ごとの消費税行の合計を1行に。
+  // rows の合計＋tax＝total＝売上表の合計行の外注費、が必ず成り立つ。
+  // 返り値 { rows:[{name, cost}], tax, total }
+  function _salesOutsourceByVendor(items) {
+    const list = _salesOutsourceList(items);
+    const rows = [], idx = {};
+    let tax = 0;
+    list.cases.forEach(c => c.rows.forEach(r => {
+      if (r.isTax) { tax += r.cost; return; }
+      const name = _osVendorLabel(r.name);
+      const key = name.replace(/\s/g, '').toLowerCase();
+      if (idx[key] == null) { idx[key] = rows.length; rows.push({ name: name, cost: 0 }); }
+      rows[idx[key]].cost += r.cost;
+    }));
+    return { rows: rows, tax: tax, total: list.total };
+  }
   // 「外注費のまとめ」のページ（新しいページから始まる）。外注費が1件も無ければ ''（ページを足さない）。
-  // workDateOf(num) は売上表の「作業日」列と同じ文字を返す関数。
-  function _salesOutsourcePageHTML(list, workDateOf, label) {
-    if (!list || !list.cases || !list.cases.length) return '';
+  // 形は事務の月計の表に合わせる：外注先／金額 … 消費税 … 計 … 粗利。salesTotal は売上表の合計（税込の請求合計）。
+  function _salesOutsourcePageHTML(v, label, salesTotal) {
+    if (!v || !v.rows || !v.rows.length || !(v.total > 0)) return '';
     const esc = escapeHtml;
-    const yen = v => '¥' + (Number(v) || 0).toLocaleString('ja-JP');
-    const osCols = [
-      { h:'受注No', w:64 }, { h:'作業日', w:90 }, { h:'取引先', w:150 }, { h:'件名', w:250 },
-      { h:'外注先', w:200 }, { h:'金額', w:80 }, { h:'案件の外注費', w:90 }, { h:'支払', w:44 },
-    ];
-    const rowsHTML = [];
-    list.cases.forEach(c => {
-      const n = c.rows.length;
-      const span = n > 1 ? ` rowspan="${n}"` : '';
-      c.rows.forEach((r, i) => {
-        let tds = '';
-        if (i === 0) {
-          let wd = ''; try { wd = workDateOf ? (workDateOf(c.num) || '') : ''; } catch (e) {}
-          tds += `<td class="b"${span}>${esc(c.num)}</td><td${span}>${esc(wd)}</td><td${span}>${esc(c.client)}</td><td${span}>${esc(c.title)}</td>`;
-        }
-        tds += `<td${r.isTax ? ' class="tax"' : ''}>${esc(r.name)}</td><td class="num${r.isTax ? ' tax' : ''}">${yen(r.cost)}</td>`;
-        if (i === 0) tds += `<td class="num b"${span}>${yen(c.cost)}</td><td class="ctr"${span}>${c.paid ? '済' : ''}</td>`;
-        rowsHTML.push(`<tr>${tds}</tr>`);
-      });
-    });
-    const sumRow = '<tr class="sum"><td colspan="6">外注費の合計（' + list.cases.length + '件）　'
-      + '支払済 ' + yen(list.paidTotal) + '／支払待ち ' + yen(list.unpaidTotal) + '</td>'
-      + `<td class="num">${yen(list.total)}</td><td></td></tr>`;
-    const head = '<tr>' + osCols.map(c => `<th style="width:${c.w}px;">${esc(c.h)}</th>`).join('') + '</tr>';
+    const yen = n => '¥' + (Number(n) || 0).toLocaleString('ja-JP');
+    const body = v.rows.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${yen(r.cost)}</td></tr>`).join('')
+      + (v.tax > 0 ? `<tr><td class="tax">消費税</td><td class="num tax">${yen(v.tax)}</td></tr>` : '')
+      + `<tr class="sum"><td>計（外注費）</td><td class="num">${yen(v.total)}</td></tr>`
+      + `<tr class="sum"><td>粗利（請求合計 ${yen(salesTotal)} − 外注費）</td><td class="num">${yen((Number(salesTotal) || 0) - v.total)}</td></tr>`;
     return '<div class="os-page">'
-      + `<h1>外注費のまとめ<span class="meta">${esc(label)}　${list.cases.length}件　${new Date().toLocaleDateString('ja-JP')}</span></h1>`
-      + '<p class="os-note">金額は売上表の「外注費」と同じです。課税の外注は税抜の金額で、案件ごとに消費税の行を足しています。「支払」は売上表の支払済のチェックです。</p>'
-      + '<table><thead>' + head + '</thead><tbody>' + rowsHTML.join('') + sumRow + '</tbody></table>'
+      + `<h1>外注費のまとめ<span class="meta">${esc(label)}　外注先 ${v.rows.length}件　${new Date().toLocaleDateString('ja-JP')}</span></h1>`
+      + '<p class="os-note">同じ外注先は1行にまとめています（名前のうしろの日数は外しています）。課税の外注は税抜の金額で、消費税はまとめて1行です。</p>'
+      + '<table class="os-tbl"><thead><tr><th>外注先</th><th style="width:34mm;">金額</th></tr></thead><tbody>' + body + '</tbody></table>'
       + '</div>';
   }
 
@@ -16602,7 +16614,6 @@ ${_body}
     // 行構造（rowspan）：1案件は外注明細数 n（最低1）ぶんの行。先頭行に案件列＋外注1件目、続く行は外注先/外注費のみ。
     // 案件列(受注No〜合計・粗利・ステータス)は rowspan=n で縦結合。
     const bodyRows = [];
-    const workDates = {};
     filtered.forEach(it => {
       let osItems = (it.outsourceItems && it.outsourceItems.length) ? it.outsourceItems : [{ name:'', cost:0, _blank:true }];
       // 防御（CLAUDE.md「金額計算の正」）：明細合計が外注費合計とズレたら「外注費」1行に統一し、表示金額を絶対にずらさない。
@@ -16616,7 +16627,6 @@ ${_body}
       const _st = (typeof loadInvStatus === 'function') ? (loadInvStatus(it.num) || {}) : {};
       let _shoot = ''; try { _shoot = getWsDateText(it.num) || ''; } catch (e) {} if (_shoot === '日程未定') _shoot = '';
       const workDate = _st.workDate || _shoot || '';
-      workDates[it.num] = workDate; // 最後のページ「外注費のまとめ」でも同じ作業日を出す
       const invDate  = _st.invDate || '';
       const net = (it.netInhouse != null) ? it.netInhouse : ((it.total || 0) - (it.outsourceCost || 0));
       osItems.forEach((os, i) => {
@@ -16646,8 +16656,8 @@ ${_body}
     const headRow = '<tr>' + cols.map(c => `<th style="width:${c.w}px;">${esc(c.h)}</th>`).join('') + '</tr>';
     const today = new Date().toLocaleDateString('ja-JP');
     const tableHTML = '<table><thead>' + headRow + '</thead><tbody>' + bodyRows.join('') + sumRow + '</tbody></table>';
-    // 最後のページ：外注費だけをまとめた表（外注費が無ければ足さない）
-    const osHTML = _salesOutsourcePageHTML(_salesOutsourceList(filtered), n => workDates[n] || '', fileLabel);
+    // 最後のページ：外注先ごとに外注費をまとめた表（外注費が無ければ足さない）
+    const osHTML = _salesOutsourcePageHTML(_salesOutsourceByVendor(filtered), fileLabel, sumTotal);
 
     return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <title>売上表 ${esc(fileLabel)}</title>
@@ -16668,7 +16678,8 @@ ${_body}
   thead { display:table-header-group; }
   .os-page { page-break-before: always; break-before: page; }
   .os-note { font-size:8pt; color:#555; margin:0 0 6px; }
-  td.ctr { text-align:center; }
+  table.os-tbl { width:125mm; }
+  table.os-tbl td { font-size:9.5pt; padding:2.5px 7px; }
 </style></head><body>
 <h1>売上表<span class="meta">${esc(fileLabel)}　${filtered.length}件　${today}</span></h1>
 ${tableHTML}
