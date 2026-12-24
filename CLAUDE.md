@@ -199,6 +199,13 @@ const USER_STAFF = {
 ### 📅 売上表の期間は年と月（2026-12-21）
 売上表の「期間」は すべて／年／月（`all`・`2026`・`2026-04`）。選択肢はデータから作る（`_salesPeriodOptions`＝年の新しい順、その下にデータのある月。今年は空でも出す。`_fillSalesPeriodSelect` が `renderSalesScreen` の頭で作り直す）。しぼり込みは画面・PDF・部門別とも `_salesPeriodMatch`（計上日＝作業日の最終日で判定）、見出しは `_salesPeriodLabel`。テスト：`tests/sales/test-period-month.js`
 
+### 🧾 売上表PDFの最後のページ「外注費のまとめ」（2026-12-24）
+売上表のPDF（月ごとのボタン `exportSalesPDFForMonth`・上のPDFボタン `exportSalesPDF` の両方）の最後に、外注費のある案件だけの表を新しいページで足す。外注費が1件も無い期間はページを足さない。
+- 列：受注No／作業日／取引先／件名／外注先／金額／案件の外注費／支払（売上表の「支払済」チェック＝`outsourcePaid`）。合計行に 支払済／支払待ち の内訳。
+- **金額は売上表の「外注費」列と同じもの**（`it.outsourceItems`／`it.outsourceCost`）をそのまま使う＝課税の外注は税抜＋案件ごとの消費税行。合計は売上表の合計行の外注費と必ず一致する。明細の合計が合わないときは売上表と同じく「外注費」1行にまとめる。
+- 純関数 `_salesOutsourceList(items)`、ページは `_salesOutsourcePageHTML(list, workDateOf, label)`。PDFの中身（HTMLの文字）は `_buildSalesPrintDoc(filtered, fileLabel)` が作り、`_openSalesPrint` は窓を開いて印刷するだけ。
+- 外注先の名前は手入力なので、外注先ごとの合計は出していない（書き方のゆれで分かれるため）。テスト：`tests/sales/test-outsource-page.js`
+
 ### 🗑 書類の削除は「今開いている1枚だけ」（2026-12-09）
 請求書編集画面の下の削除ボタン（`deleteInvDoc`・ボタン名は書類の種類に合わせて「この請求書／見積書／納品書を削除」。旧表記「この案件を会計室から削除」は案件ごと消えると誤解されたので廃止）。消すのは `inv_<番号>` の1件だけで、ワークシート・案件・同じ案件の他の書類は残る。ゴミ箱（`trash_`）に入り「管理室 → 削除した書類」から戻せる。
 - 未保存の書類は削除扱いにせず閉じるだけ（`deleted_inv` に載せると、その番号で保存し直したとき一覧に出なくなるため）。
@@ -358,4 +365,4 @@ const USER_STAFF = {
 
 ---
 
-最終更新：2026-12-22
+最終更新：2026-12-24

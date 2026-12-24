@@ -16515,12 +16515,79 @@ ${_body}
     _openSalesPrint(filtered, monthKey);
   }
 
+  // 【2026-12-24】売上表PDFの最後のページ「外注費のまとめ」用：外注費のある案件だけを集める（純関数）。
+  // 金額は売上表の「外注費」列とまったく同じもの（it.outsourceItems / it.outsourceCost）を使う。
+  //   課税の外注＝税抜の金額＋案件ごとの「消費税」行／非課税＝そのまま。
+  // 明細の合計が外注費と合わないときは、売上表と同じく「外注費」1行にまとめる（金額をずらさない）。
+  // 返り値 { cases:[{num, client, title, rows:[{name,cost,isTax}], cost, paid}], total, paidTotal, unpaidTotal }
+  function _salesOutsourceList(items) {
+    const cases = [];
+    (items || []).forEach(it => {
+      const cost = Number(it && it.outsourceCost) || 0;
+      if (cost <= 0) return;
+      let rows = (it.outsourceItems || []).filter(r => r && (Number(r.cost) || 0))
+        .map(r => ({ name: r.name || '外注', cost: Number(r.cost) || 0, isTax: !!r.isTax }));
+      if (!rows.length || rows.reduce((t, r) => t + r.cost, 0) !== cost) rows = [{ name: '外注費', cost: cost, isTax: false }];
+      cases.push({ num: String(it.num || ''), client: it.client || '', title: it.title || '', rows: rows, cost: cost, paid: !!it.outsourcePaid });
+    });
+    const total = cases.reduce((t, c) => t + c.cost, 0);
+    const paidTotal = cases.reduce((t, c) => t + (c.paid ? c.cost : 0), 0);
+    return { cases: cases, total: total, paidTotal: paidTotal, unpaidTotal: total - paidTotal };
+  }
+  // 「外注費のまとめ」のページ（新しいページから始まる）。外注費が1件も無ければ ''（ページを足さない）。
+  // workDateOf(num) は売上表の「作業日」列と同じ文字を返す関数。
+  function _salesOutsourcePageHTML(list, workDateOf, label) {
+    if (!list || !list.cases || !list.cases.length) return '';
+    const esc = escapeHtml;
+    const yen = v => '¥' + (Number(v) || 0).toLocaleString('ja-JP');
+    const osCols = [
+      { h:'受注No', w:64 }, { h:'作業日', w:90 }, { h:'取引先', w:150 }, { h:'件名', w:250 },
+      { h:'外注先', w:200 }, { h:'金額', w:80 }, { h:'案件の外注費', w:90 }, { h:'支払', w:44 },
+    ];
+    const rowsHTML = [];
+    list.cases.forEach(c => {
+      const n = c.rows.length;
+      const span = n > 1 ? ` rowspan="${n}"` : '';
+      c.rows.forEach((r, i) => {
+        let tds = '';
+        if (i === 0) {
+          let wd = ''; try { wd = workDateOf ? (workDateOf(c.num) || '') : ''; } catch (e) {}
+          tds += `<td class="b"${span}>${esc(c.num)}</td><td${span}>${esc(wd)}</td><td${span}>${esc(c.client)}</td><td${span}>${esc(c.title)}</td>`;
+        }
+        tds += `<td${r.isTax ? ' class="tax"' : ''}>${esc(r.name)}</td><td class="num${r.isTax ? ' tax' : ''}">${yen(r.cost)}</td>`;
+        if (i === 0) tds += `<td class="num b"${span}>${yen(c.cost)}</td><td class="ctr"${span}>${c.paid ? '済' : ''}</td>`;
+        rowsHTML.push(`<tr>${tds}</tr>`);
+      });
+    });
+    const sumRow = '<tr class="sum"><td colspan="6">外注費の合計（' + list.cases.length + '件）　'
+      + '支払済 ' + yen(list.paidTotal) + '／支払待ち ' + yen(list.unpaidTotal) + '</td>'
+      + `<td class="num">${yen(list.total)}</td><td></td></tr>`;
+    const head = '<tr>' + osCols.map(c => `<th style="width:${c.w}px;">${esc(c.h)}</th>`).join('') + '</tr>';
+    return '<div class="os-page">'
+      + `<h1>外注費のまとめ<span class="meta">${esc(label)}　${list.cases.length}件　${new Date().toLocaleDateString('ja-JP')}</span></h1>`
+      + '<p class="os-note">金額は売上表の「外注費」と同じです。課税の外注は税抜の金額で、案件ごとに消費税の行を足しています。「支払」は売上表の支払済のチェックです。</p>'
+      + '<table><thead>' + head + '</thead><tbody>' + rowsHTML.join('') + sumRow + '</tbody></table>'
+      + '</div>';
+  }
+
   // 売上表を PDF として印刷する共通処理（exportSalesPDF / exportSalesPDFForMonth から使う）。
   // 外注費は外注先ごとに行展開（末尾に消費税行）。案件情報は rowspan で縦結合。
   // 新しい印刷ウィンドウに表＋A4横向きCSSを書き出し、印刷ダイアログから「PDFとして保存」できる。
   // 読み取り専用（保存・同期なし）。請求書PDF(executePrint)と同じ方式。
+  // 【2026-12-24】中身（HTMLの文字）を作る部分を _buildSalesPrintDoc に分けた。最後のページに「外注費のまとめ」が付く。
   function _openSalesPrint(filtered, fileLabel) {
     filtered = (filtered || []).slice().sort((a, b) => _salesRowCmp(a, b, _currentSalesSort())); // 画面と同じ並び順で出力
+    const docHTML = _buildSalesPrintDoc(filtered, fileLabel);
+    const win = window.open('', '_blank', 'width=1100,height=800');
+    if (!win) { alert('ポップアップがブロックされました。ポップアップを許可してから、もう一度お試しください。'); return; }
+    win.document.write(docHTML);
+    win.document.close();
+    win.focus();
+    setTimeout(() => { win.print(); win.close(); }, 400);
+  }
+  // 売上表PDFの中身。filtered は並べ終わったもの。
+  function _buildSalesPrintDoc(filtered, fileLabel) {
+    filtered = filtered || [];
     const esc = (typeof escapeHtml === 'function') ? escapeHtml
       : (s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])));
     const yen = v => '¥' + (Number(v) || 0).toLocaleString('ja-JP');
@@ -16535,6 +16602,7 @@ ${_body}
     // 行構造（rowspan）：1案件は外注明細数 n（最低1）ぶんの行。先頭行に案件列＋外注1件目、続く行は外注先/外注費のみ。
     // 案件列(受注No〜合計・粗利・ステータス)は rowspan=n で縦結合。
     const bodyRows = [];
+    const workDates = {};
     filtered.forEach(it => {
       let osItems = (it.outsourceItems && it.outsourceItems.length) ? it.outsourceItems : [{ name:'', cost:0, _blank:true }];
       // 防御（CLAUDE.md「金額計算の正」）：明細合計が外注費合計とズレたら「外注費」1行に統一し、表示金額を絶対にずらさない。
@@ -16548,6 +16616,7 @@ ${_body}
       const _st = (typeof loadInvStatus === 'function') ? (loadInvStatus(it.num) || {}) : {};
       let _shoot = ''; try { _shoot = getWsDateText(it.num) || ''; } catch (e) {} if (_shoot === '日程未定') _shoot = '';
       const workDate = _st.workDate || _shoot || '';
+      workDates[it.num] = workDate; // 最後のページ「外注費のまとめ」でも同じ作業日を出す
       const invDate  = _st.invDate || '';
       const net = (it.netInhouse != null) ? it.netInhouse : ((it.total || 0) - (it.outsourceCost || 0));
       osItems.forEach((os, i) => {
@@ -16577,10 +16646,10 @@ ${_body}
     const headRow = '<tr>' + cols.map(c => `<th style="width:${c.w}px;">${esc(c.h)}</th>`).join('') + '</tr>';
     const today = new Date().toLocaleDateString('ja-JP');
     const tableHTML = '<table><thead>' + headRow + '</thead><tbody>' + bodyRows.join('') + sumRow + '</tbody></table>';
+    // 最後のページ：外注費だけをまとめた表（外注費が無ければ足さない）
+    const osHTML = _salesOutsourcePageHTML(_salesOutsourceList(filtered), n => workDates[n] || '', fileLabel);
 
-    const win = window.open('', '_blank', 'width=1100,height=800');
-    if (!win) { alert('ポップアップがブロックされました。ポップアップを許可してから、もう一度お試しください。'); return; }
-    win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8">
+    return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <title>売上表 ${esc(fileLabel)}</title>
 <style>
   @page { size: A4 landscape; margin: 8mm; }
@@ -16597,13 +16666,14 @@ ${_body}
   tr.sum td { background:#eef2f6; font-weight:bold; }
   tr { page-break-inside:avoid; break-inside:avoid; }
   thead { display:table-header-group; }
+  .os-page { page-break-before: always; break-before: page; }
+  .os-note { font-size:8pt; color:#555; margin:0 0 6px; }
+  td.ctr { text-align:center; }
 </style></head><body>
 <h1>売上表<span class="meta">${esc(fileLabel)}　${filtered.length}件　${today}</span></h1>
 ${tableHTML}
-</body></html>`);
-    win.document.close();
-    win.focus();
-    setTimeout(() => { win.print(); win.close(); }, 400);
+${osHTML}
+</body></html>`;
   }
 
   // 売上表をPDFダウンロード（ヘッダー右上の📥PDFボタンから・現在のフィルタ条件で出力）
