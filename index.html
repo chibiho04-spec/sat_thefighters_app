@@ -16535,33 +16535,49 @@ ${_body}
     const paidTotal = cases.reduce((t, c) => t + (c.paid ? c.cost : 0), 0);
     return { cases: cases, total: total, paidTotal: paidTotal, unpaidTotal: total - paidTotal };
   }
-  // 【2026-12-24】外注先の名前をそろえる（同じ外注先を1行にまとめるため）。
+  // 【2026-12-24】外注先の名前を「だれに払うか（base）」と「但し書き（notes）」に分ける。
+  // 同じ外注先を1行にまとめて合計するため（本人要望）。
   //   ・全角/半角のゆれをならす（ﾎﾟｲﾝﾄﾌﾞﾗﾝｸ(正樹) と ポイントブランク（正樹）は同じ）
-  //   ・名前のうしろの日数を外す（「棚原克次（1日）」「ポイントブランク（正樹）2日」→ 日数なし）
-  //   ・（指名手当）（ドローン）などの但し書きは残す＝別の行（事務の手書きの表と同じ分け方）
-  function _osVendorLabel(name) {
+  //   ・base＝最初のかっこより前。うしろの数（「2日」「7枚」など）は外す
+  //   ・notes＝かっこの中と、かっこのうしろの文字（「、」「・」で分ける）。日数・日付だけのものは捨てる
+  //   例：「城間心（機材、車）」→ base 城間心／notes 機材・車、「XDCAM 7枚」→ base XDCAM、
+  //       「ポイントブランク（正樹）10/31.11/1」→ base ポイントブランク／notes 正樹
+  function _osVendorSplit(name) {
     let t = String(name == null ? '' : name);
     try { t = t.normalize('NFKC'); } catch (e) {}
-    t = t.replace(/\(\s*(?:\d+(?:\.\d+)?|半)\s*日間?\s*\)/g, '')
-         .replace(/\s*\d+(?:\.\d+)?\s*日間?\s*$/, '')
-         .replace(/\s+/g, ' ').trim();
-    t = t.replace(/\(/g, '（').replace(/\)/g, '）');
-    return t || '外注';
+    t = t.replace(/\s+/g, ' ').trim();
+    const CNT = /\s*\d+(?:\.\d+)?\s*(?:日間?|枚|個|本|台|灯|式|回|名|人|時間)\s*$/;
+    { const whole = t.match(/^\(([^()]*)\)$/); if (whole) t = whole[1].trim(); } // 全体がかっこだけなら中身を名前に
+    // 先頭がかっこ（「(株)〇〇」）のときは、そのかっこは名前の一部
+    let from = 0;
+    if (t.charAt(0) === '(') { const c = t.indexOf(')'); from = c >= 0 ? c + 1 : t.length; }
+    const k = t.indexOf('(', from);
+    let base = (k >= 0 ? t.slice(0, k) : t).replace(CNT, '').trim();
+    const notes = [];
+    (k >= 0 ? t.slice(k) : '').replace(/[()]/g, '、').split(/[、,・]/).forEach(x => {
+      x = x.trim().replace(CNT, '').trim();
+      if (!x || /^[\d\s\/.\-~〜:月日半間]+$/.test(x)) return; // 空・日数・日付だけ
+      if (notes.indexOf(x) < 0) notes.push(x);
+    });
+    if (!base || /^半日$/.test(base)) base = notes.length ? notes.shift() : '外注';
+    return { base: base.replace(/\(/g, '（').replace(/\)/g, '）'), notes: notes };
   }
-  // 外注先ごとの合計（純関数）。並びは売上表に出てくる順。
+  // 外注先ごとの合計（純関数）。並びは売上表に出てくる順。同じ外注先（base が同じ）は但し書きがちがっても1行に足す。
   // 金額は入力した金額そのまま（課税の外注＝税抜／非課税＝そのまま）。消費税は案件ごとの消費税行の合計を1行に。
   // rows の合計＋tax＝total＝売上表の合計行の外注費、が必ず成り立つ。
-  // 返り値 { rows:[{name, cost}], tax, total }
+  // 返り値 { rows:[{name, notes:[…], cost}], tax, total }
   function _salesOutsourceByVendor(items) {
     const list = _salesOutsourceList(items);
     const rows = [], idx = {};
     let tax = 0;
     list.cases.forEach(c => c.rows.forEach(r => {
       if (r.isTax) { tax += r.cost; return; }
-      const name = _osVendorLabel(r.name);
-      const key = name.replace(/\s/g, '').toLowerCase();
-      if (idx[key] == null) { idx[key] = rows.length; rows.push({ name: name, cost: 0 }); }
-      rows[idx[key]].cost += r.cost;
+      const v = _osVendorSplit(r.name);
+      const key = v.base.replace(/\s/g, '').toLowerCase();
+      if (idx[key] == null) { idx[key] = rows.length; rows.push({ name: v.base, notes: [], cost: 0 }); }
+      const row = rows[idx[key]];
+      row.cost += r.cost;
+      v.notes.forEach(n => { if (row.notes.indexOf(n) < 0) row.notes.push(n); });
     }));
     return { rows: rows, tax: tax, total: list.total };
   }
@@ -16571,13 +16587,13 @@ ${_body}
     if (!v || !v.rows || !v.rows.length || !(v.total > 0)) return '';
     const esc = escapeHtml;
     const yen = n => '¥' + (Number(n) || 0).toLocaleString('ja-JP');
-    const body = v.rows.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${yen(r.cost)}</td></tr>`).join('')
+    const body = v.rows.map(r => `<tr><td>${esc(r.name)}${(r.notes && r.notes.length) ? '<span class="os-sub">（' + esc(r.notes.join('・')) + '）</span>' : ''}</td><td class="num">${yen(r.cost)}</td></tr>`).join('')
       + (v.tax > 0 ? `<tr><td class="tax">消費税</td><td class="num tax">${yen(v.tax)}</td></tr>` : '')
       + `<tr class="sum"><td>計（外注費）</td><td class="num">${yen(v.total)}</td></tr>`
       + `<tr class="sum"><td>粗利（請求合計 ${yen(salesTotal)} − 外注費）</td><td class="num">${yen((Number(salesTotal) || 0) - v.total)}</td></tr>`;
     return '<div class="os-page">'
       + `<h1>外注費のまとめ<span class="meta">${esc(label)}　外注先 ${v.rows.length}件　${new Date().toLocaleDateString('ja-JP')}</span></h1>`
-      + '<p class="os-note">同じ外注先は1行にまとめています（名前のうしろの日数は外しています）。課税の外注は税抜の金額で、消費税はまとめて1行です。</p>'
+      + '<p class="os-note">同じ外注先は1行にまとめて合計しています（かっこの中は内訳の但し書き）。課税の外注は税抜の金額で、消費税はまとめて1行です。</p>'
       + '<table class="os-tbl"><thead><tr><th>外注先</th><th style="width:34mm;">金額</th></tr></thead><tbody>' + body + '</tbody></table>'
       + '</div>';
   }
@@ -16678,8 +16694,9 @@ ${_body}
   thead { display:table-header-group; }
   .os-page { page-break-before: always; break-before: page; }
   .os-note { font-size:8pt; color:#555; margin:0 0 6px; }
-  table.os-tbl { width:125mm; }
+  table.os-tbl { width:160mm; }
   table.os-tbl td { font-size:9.5pt; padding:2.5px 7px; }
+  .os-sub { color:#555; font-size:8.5pt; }
 </style></head><body>
 <h1>売上表<span class="meta">${esc(fileLabel)}　${filtered.length}件　${today}</span></h1>
 ${tableHTML}
